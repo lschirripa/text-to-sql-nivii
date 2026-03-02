@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.env
+*.egg-info/
+.venv/
+venv/
+*.log
+.DS_Store
+*.pdf
+*.csv
+*.txt
+.vscode/
+.claude/
+.venv/
