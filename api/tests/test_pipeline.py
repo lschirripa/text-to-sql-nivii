@@ -438,6 +438,20 @@ class TestSchemaEndpoint:
         assert "tables" in data
         assert "orders" in data["tables"]
 
+    def test_returns_dataset_name(self, client):
+        resp = client.get("/schema")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "dataset" in data
+        assert isinstance(data["dataset"], str)
+
+    def test_returns_example_questions(self, client):
+        resp = client.get("/schema")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "example_questions" in data
+        assert isinstance(data["example_questions"], list)
+
 
 # ═══════════════════════════════════════════════════════════════════
 # Endpoint: POST /query — happy path

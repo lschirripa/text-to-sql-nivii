@@ -34,6 +34,7 @@ services:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/app_db
       OLLAMA_BASE_URL: http://ollama:11434
       MODEL_NAME: ${MODEL_NAME:-qwen2.5-coder:7b}
+      DATASET: ${DATASET:-sales}
       MAX_RETRIES: "2"
       FEW_SHOT_FILE: "${FEW_SHOT_FILE-/data/few_shot.json}"
     depends_on:

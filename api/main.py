@@ -153,10 +153,12 @@ async def health():
 
 @app.get("/schema")
 async def schema():
-    """Return the database schema discovered at startup for debugging / transparency."""
+    """Return database metadata: active dataset, discovered schema, and example questions."""
     return {
+        "dataset": os.getenv("DATASET", "sales"),
         "schema": get_schema().ddl_text,
         "tables": get_schema().table_names,
+        "example_questions": [ex["question"] for ex in FEW_SHOT_EXAMPLES],
     }
 
 
