@@ -1,0 +1,179 @@
+[
+  {
+    "id": 1,
+    "question": "What is the total revenue?",
+    "expected_sql": "SELECT SUM(total) AS total_revenue FROM sales_clean;",
+    "category": "simple_aggregation",
+    "difficulty": "easy"
+  },
+  {
+    "id": 2,
+    "question": "How many products were sold in total?",
+    "expected_sql": "SELECT SUM(quantity) AS total_sold FROM sales_clean;",
+    "category": "simple_aggregation",
+    "difficulty": "easy"
+  },
+  {
+    "id": 3,
+    "question": "What is the average unit price of products?",
+    "expected_sql": "SELECT AVG(unitary_price) AS avg_price FROM sales_clean;",
+    "category": "simple_aggregation",
+    "difficulty": "easy"
+  },
+  {
+    "id": 4,
+    "question": "How many line items were sold on Fridays?",
+    "expected_sql": "SELECT COUNT(*) AS friday_sales FROM sales_clean WHERE week_day = 'Friday';",
+    "category": "filter",
+    "difficulty": "easy"
+  },
+  {
+    "id": 5,
+    "question": "What was the total revenue in October 2024?",
+    "expected_sql": "SELECT SUM(total) AS october_revenue FROM sales_clean WHERE date >= '2024-10-01' AND date < '2024-11-01';",
+    "category": "filter",
+    "difficulty": "easy"
+  },
+  {
+    "id": 6,
+    "question": "How many sales happened after 6 PM?",
+    "expected_sql": "SELECT COUNT(*) AS evening_sales FROM sales_clean WHERE EXTRACT(HOUR FROM hour) >= 18;",
+    "category": "filter",
+    "difficulty": "medium"
+  },
+  {
+    "id": 7,
+    "question": "What are the top 5 most sold products by quantity?",
+    "expected_sql": "SELECT product_name, SUM(quantity) AS total_quantity FROM sales_clean GROUP BY product_name ORDER BY total_quantity DESC LIMIT 5;",
+    "category": "group_order",
+    "difficulty": "easy"
+  },
+  {
+    "id": 8,
+    "question": "What is the total revenue per day of the week?",
+    "expected_sql": "SELECT week_day, SUM(total) AS revenue FROM sales_clean GROUP BY week_day ORDER BY revenue DESC;",
+    "category": "group_order",
+    "difficulty": "easy"
+  },
+  {
+    "id": 9,
+    "question": "Which are the top 3 waiters by total revenue?",
+    "expected_sql": "SELECT waiter, SUM(total) AS total_revenue FROM sales_clean WHERE waiter != 0 GROUP BY waiter ORDER BY total_revenue DESC LIMIT 3;",
+    "category": "group_order",
+    "difficulty": "medium"
+  },
+  {
+    "id": 10,
+    "question": "Which products have been sold more than 200 units in total?",
+    "expected_sql": "SELECT product_name, SUM(quantity) AS total_sold FROM sales_clean GROUP BY product_name HAVING SUM(quantity) > 200 ORDER BY total_sold DESC;",
+    "category": "having",
+    "difficulty": "medium"
+  },
+  {
+    "id": 11,
+    "question": "Which days of the week have more than 3000 line items?",
+    "expected_sql": "SELECT week_day, COUNT(*) AS line_items FROM sales_clean GROUP BY week_day HAVING COUNT(*) > 3000 ORDER BY line_items DESC;",
+    "category": "having",
+    "difficulty": "medium"
+  },
+  {
+    "id": 12,
+    "question": "What are the peak sales hours?",
+    "expected_sql": "SELECT EXTRACT(HOUR FROM hour) AS sale_hour, COUNT(*) AS num_sales FROM sales_clean GROUP BY sale_hour ORDER BY num_sales DESC LIMIT 5;",
+    "category": "datetime",
+    "difficulty": "medium"
+  },
+  {
+    "id": 13,
+    "question": "Which day of the week has the most transactions?",
+    "expected_sql": "SELECT week_day, COUNT(DISTINCT ticket_number) AS transaction_count FROM sales_clean GROUP BY week_day ORDER BY transaction_count DESC LIMIT 1;",
+    "category": "datetime",
+    "difficulty": "medium"
+  },
+  {
+    "id": 14,
+    "question": "How many alfajores were sold in total?",
+    "expected_sql": "SELECT SUM(quantity) AS total_alfajores FROM sales_clean WHERE LOWER(product_name) LIKE '%alfajor%';",
+    "category": "text_search",
+    "difficulty": "easy"
+  },
+  {
+    "id": 15,
+    "question": "What products contain 'coca' in their name?",
+    "expected_sql": "SELECT DISTINCT product_name FROM sales_clean WHERE LOWER(product_name) LIKE '%coca%' ORDER BY product_name;",
+    "category": "text_search",
+    "difficulty": "easy"
+  },
+  {
+    "id": 16,
+    "question": "What is the total revenue on weekends?",
+    "expected_sql": "SELECT SUM(total) AS weekend_revenue FROM sales_clean WHERE week_day IN ('Saturday', 'Sunday');",
+    "category": "multi_condition",
+    "difficulty": "medium"
+  },
+  {
+    "id": 17,
+    "question": "How many sales were made on Monday mornings before noon?",
+    "expected_sql": "SELECT COUNT(*) AS monday_morning_sales FROM sales_clean WHERE week_day = 'Monday' AND EXTRACT(HOUR FROM hour) < 12;",
+    "category": "multi_condition",
+    "difficulty": "medium"
+  },
+  {
+    "id": 18,
+    "question": "How many different products are in the database?",
+    "expected_sql": "SELECT COUNT(DISTINCT product_name) AS unique_products FROM sales_clean;",
+    "category": "count_distinct",
+    "difficulty": "easy"
+  },
+  {
+    "id": 19,
+    "question": "How many transactions were made in total?",
+    "expected_sql": "SELECT COUNT(DISTINCT ticket_number) AS total_transactions FROM sales_clean;",
+    "category": "count_distinct",
+    "difficulty": "easy"
+  },
+  {
+    "id": 20,
+    "question": "Show all returned products",
+    "expected_sql": "SELECT product_name, quantity, total, ticket_number FROM sales WHERE quantity < 0 ORDER BY total ASC;",
+    "category": "returns",
+    "difficulty": "medium"
+  },
+  {
+    "id": 21,
+    "question": "What is the total income from sales?",
+    "expected_sql": "SELECT SUM(total) AS total_income FROM sales_clean;",
+    "category": "edge_case",
+    "difficulty": "easy",
+    "notes": "Tests synonym: 'income' should map to SUM(total), same result as test 1"
+  },
+  {
+    "id": 22,
+    "question": "What is the best selling product?",
+    "expected_sql": "SELECT product_name, SUM(quantity) AS total_sold FROM sales_clean GROUP BY product_name ORDER BY total_sold DESC LIMIT 1;",
+    "category": "edge_case",
+    "difficulty": "easy",
+    "notes": "Tests ambiguity: 'best selling' should mean by quantity sold"
+  },
+  {
+    "id": 23,
+    "question": "What is the capital of France?",
+    "expected_sql": "NOT_APPLICABLE",
+    "category": "out_of_scope",
+    "difficulty": "easy"
+  },
+  {
+    "id": 24,
+    "question": "roses are red or blue?",
+    "expected_sql": "NOT_APPLICABLE",
+    "category": "out_of_scope",
+    "difficulty": "easy"
+  },
+  {
+    "id": 25,
+    "question": "Calculate 2 + 2",
+    "expected_sql": "NOT_APPLICABLE",
+    "category": "out_of_scope",
+    "difficulty": "easy"
+  }
+]

@@ -46,7 +46,10 @@ services:
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/sales_db
       OLLAMA_BASE_URL: http://ollama:11434
-      MODEL_NAME: qwen2.5-coder:7b
+      MODEL_NAME: sqlcoder:7b
+      # MODEL_NAME: qwen2.5-coder:7b
+      # MODEL_NAME: qwen2.5-coder:3b
+      # MODEL_NAME: qwen2.5-coder:1.5b
       MAX_RETRIES: "2"
     depends_on:
       db:

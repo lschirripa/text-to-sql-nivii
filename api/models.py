@@ -16,6 +16,15 @@ class QueryRequest(BaseModel):
     )
 
 
+class TimingInfo(BaseModel):
+    """Timing breakdown for each pipeline phase (seconds)."""
+
+    sql_generation: Optional[float] = Field(None, description="LLM SQL generation time")
+    db_execution: Optional[float] = Field(None, description="PostgreSQL query execution time")
+    nl_translation: Optional[float] = Field(None, description="LLM natural-language translation time")
+    total: Optional[float] = Field(None, description="End-to-end request time")
+
+
 class QueryResponse(BaseModel):
     """Full query response with SQL, results, and optional NL answer."""
 
@@ -26,6 +35,7 @@ class QueryResponse(BaseModel):
     natural_language_answer: Optional[str] = None
     error: Optional[str] = None
     retries_used: int = 0
+    timing: Optional[TimingInfo] = None
 
 
 class HealthResponse(BaseModel):

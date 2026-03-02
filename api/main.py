@@ -17,7 +17,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from models import QueryRequest, QueryResponse, HealthResponse
+from models import QueryRequest, QueryResponse, HealthResponse, TimingInfo
 from database import (
     init_pool,
     close_pool,
@@ -160,8 +160,14 @@ async def query(request: QueryRequest):
     system_prompt, user_prompt = build_text_to_sql_prompt(question)
 
     # ── [2] Prompt Assembly ──────────────────────────────────────────
-    logger.debug(f"[PROMPT ASSEMBLY] System prompt:\n{system_prompt}")
-    logger.debug(f"[PROMPT ASSEMBLY] User prompt:\n{user_prompt}")
+    logger.debug(
+        f"[PROMPT ASSEMBLY] System prompt assembled "
+        f"({len(system_prompt)} chars, schema + rules + few-shot injected)"
+    )
+    logger.debug(
+        f"[PROMPT ASSEMBLY] User prompt assembled "
+        f"({len(user_prompt)} chars) for question={question!r}"
+    )
 
     # ── Call Ollama for SQL generation ───────────────────────────────
     try:
@@ -177,7 +183,7 @@ async def query(request: QueryRequest):
         )
 
     # ── [3] LLM SQL Generation (raw) ────────────────────────────────
-    logger.debug(f"[LLM RAW RESPONSE] {raw_response!r}")
+    logger.debug(f"[LLM RAW RESPONSE] ({len(raw_response)} chars) {raw_response[:120]!r}...")
     logger.info(f"[LLM TIMING] SQL generation took {sql_gen_time:.2f}s")
 
     sql = extract_sql(raw_response)
@@ -185,9 +191,33 @@ async def query(request: QueryRequest):
     # ── [4] Parsed SQL ───────────────────────────────────────────────
     logger.info(f"[PARSED SQL] {sql}")
 
+    # ── Validate ─────────────────────────────────────────────────────
+    is_valid, validation_error = validate_sql(sql)
+    if not is_valid:
+        logger.warning(f"[SQL VALIDATION FAILED] {validation_error}")
+        total_time = time.perf_counter() - request_start
+        response = QueryResponse(
+            question=question,
+            generated_sql=sql,
+            results=[],
+            row_count=0,
+            error=f"SQL validation failed: {validation_error}",
+            timing=TimingInfo(
+                sql_generation=round(sql_gen_time, 3),
+                total=round(total_time, 3),
+            ),
+        )
+        # ── [8] Final Response ───────────────────────────────────────
+        logger.info(
+            f"[FINAL RESPONSE] question={question!r} | error={validation_error!r} | "
+            f"total_time={total_time:.2f}s"
+        )
+        return response
+    
     # ── Out-of-scope guard ───────────────────────────────────────────
     if sql == "NOT_APPLICABLE":
         logger.info("[OUT OF SCOPE] Question not related to sales database")
+        total_time = time.perf_counter() - request_start
         response = QueryResponse(
             question=question,
             generated_sql="-- Question is not related to the sales database",
@@ -198,30 +228,14 @@ async def query(request: QueryRequest):
                 "(products, transactions, revenue, waiters, etc.). "
                 "Could you rephrase your question?"
             ),
+            timing=TimingInfo(
+                sql_generation=round(sql_gen_time, 3),
+                total=round(total_time, 3),
+            ),
         )
         # ── [8] Final Response ───────────────────────────────────────
-        total_time = time.perf_counter() - request_start
         logger.info(
             f"[FINAL RESPONSE] question={question!r} | out_of_scope=True | "
-            f"total_time={total_time:.2f}s"
-        )
-        return response
-
-    # ── Validate ─────────────────────────────────────────────────────
-    is_valid, validation_error = validate_sql(sql)
-    if not is_valid:
-        logger.warning(f"[SQL VALIDATION FAILED] {validation_error}")
-        response = QueryResponse(
-            question=question,
-            generated_sql=sql,
-            results=[],
-            row_count=0,
-            error=f"SQL validation failed: {validation_error}",
-        )
-        # ── [8] Final Response ───────────────────────────────────────
-        total_time = time.perf_counter() - request_start
-        logger.info(
-            f"[FINAL RESPONSE] question={question!r} | error={validation_error!r} | "
             f"total_time={total_time:.2f}s"
         )
         return response
@@ -230,6 +244,7 @@ async def query(request: QueryRequest):
     results: list[dict] = []
     error: str | None = None
     retries_used = 0
+    db_time: float | None = None
 
     for attempt in range(MAX_RETRIES + 1):
         try:
@@ -256,7 +271,8 @@ async def query(request: QueryRequest):
                 # ── [6] Retry Loop Trigger ───────────────────────────
                 logger.warning(
                     f"[RETRY {retries_used}/{MAX_RETRIES}] "
-                    f"Feeding error back to model. Retry prompt:\n{retry_prompt}"
+                    f"Feeding error back to model "
+                    f"(retry prompt: {len(retry_prompt)} chars, schema + error context injected)"
                 )
                 try:
                     t0 = time.perf_counter()
@@ -268,7 +284,8 @@ async def query(request: QueryRequest):
                     retry_gen_time = time.perf_counter() - t0
                     # Log raw retry response at DEBUG
                     logger.debug(
-                        f"[RETRY LLM RAW RESPONSE] {raw_response!r}"
+                        f"[RETRY LLM RAW RESPONSE] ({len(raw_response)} chars) "
+                        f"{raw_response[:120]!r}..."
                     )
                     logger.info(
                         f"[LLM TIMING] Retry generation took {retry_gen_time:.2f}s"
@@ -289,6 +306,7 @@ async def query(request: QueryRequest):
                     break
 
     if error:
+        total_time = time.perf_counter() - request_start
         response = QueryResponse(
             question=question,
             generated_sql=sql,
@@ -296,9 +314,13 @@ async def query(request: QueryRequest):
             row_count=0,
             error=f"Query failed after {retries_used + 1} attempt(s): {error}",
             retries_used=retries_used,
+            timing=TimingInfo(
+                sql_generation=round(sql_gen_time, 3),
+                db_execution=round(db_time, 3) if db_time is not None else None,
+                total=round(total_time, 3),
+            ),
         )
         # ── [8] Final Response ───────────────────────────────────────
-        total_time = time.perf_counter() - request_start
         logger.info(
             f"[FINAL RESPONSE] question={question!r} | rows=0 | "
             f"retries={retries_used} | error={error!r} | "
@@ -311,13 +333,17 @@ async def query(request: QueryRequest):
 
     # ── Natural language translation (bonus task) ────────────────────
     nl_answer: str | None = None
+    nl_gen_time: float | None = None
     try:
         nl_system, nl_prompt = build_nl_translation_prompt(
             question, sql, serialized
         )
         # ── [7] NL Translation — prompt ──────────────────────────────
-        logger.debug(f"[NL TRANSLATION] System prompt:\n{nl_system}")
-        logger.debug(f"[NL TRANSLATION] User prompt:\n{nl_prompt}")
+        logger.debug(
+            f"[NL TRANSLATION] Prompt assembled "
+            f"(system={len(nl_system)} chars, user={len(nl_prompt)} chars, "
+            f"results + question injected)"
+        )
 
         t0 = time.perf_counter()
         nl_raw = await generate(
@@ -325,7 +351,7 @@ async def query(request: QueryRequest):
         )
         nl_gen_time = time.perf_counter() - t0
         # ── [7] NL Translation — raw response ────────────────────────
-        logger.debug(f"[NL TRANSLATION] Raw response: {nl_raw!r}")
+        logger.debug(f"[NL TRANSLATION] Raw response ({len(nl_raw)} chars): {nl_raw[:120]!r}...")
         logger.info(f"[LLM TIMING] NL translation took {nl_gen_time:.2f}s")
         nl_answer = nl_raw.strip()
     except Exception as e:
@@ -346,6 +372,12 @@ async def query(request: QueryRequest):
         row_count=len(serialized),
         natural_language_answer=nl_answer,
         retries_used=retries_used,
+        timing=TimingInfo(
+            sql_generation=round(sql_gen_time, 3),
+            db_execution=round(db_time, 3) if db_time is not None else None,
+            nl_translation=round(nl_gen_time, 3) if nl_gen_time is not None else None,
+            total=round(total_time, 3),
+        ),
     )
 
 
