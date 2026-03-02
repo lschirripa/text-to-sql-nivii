@@ -154,6 +154,21 @@ async def query(request: QueryRequest):
     sql = extract_sql(raw_response)
     logger.info(f"Generated SQL: {sql}")
 
+    # --- Out-of-scope guard (aovoiding overhead when model responds)---
+    if sql == "NOT_APPLICABLE":
+        logger.info("Question flagged as out-of-scope by model")
+        return QueryResponse(
+            question=question,
+            generated_sql="-- Question is not related to the sales database",
+            results=[],
+            row_count=0,
+            natural_language_answer=(
+                "Sorry, I can only answer questions related to the sales database "
+                "(products, transactions, revenue, waiters, etc.). "
+                "Could you rephrase your question?"
+            ),
+        )
+
     # --- Step 2: Validate ---
     is_valid, validation_error = validate_sql(sql)
     if not is_valid:

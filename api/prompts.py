@@ -104,7 +104,8 @@ RULES:
 11. Exclude waiter 0 from waiter-specific analyses (it is a system placeholder).
 12. Always end your query with a semicolon.
 13. Use LIMIT when returning "top N" results.
-14. Do NOT use tables or columns that are not in the schema."""
+14. Do NOT use tables or columns that are not in the schema.
+15. If the question is NOT related to the sales database (e.g., general knowledge, trivia, math, personal opinions), output ONLY the word: NOT_APPLICABLE"""
 
 
 SYSTEM_PROMPT_NL = """You are a helpful assistant that converts SQL query results into clear, human-readable answers.
@@ -206,12 +207,17 @@ def extract_sql(raw_response: str) -> str:
     """Extract and clean a SQL query from the model's raw response.
 
     Handles common model output issues:
+    - Out-of-scope questions (returns NOT_APPLICABLE sentinel)
     - Markdown code blocks (```sql ... ```)
     - Leading "SQL:" prefix
     - Extra whitespace / newlines
     - Missing trailing semicolon
     """
     sql = raw_response.strip()
+
+    # Detect out-of-scope sentinel from the model
+    if "NOT_APPLICABLE" in sql.upper().replace(" ", "_"):
+        return "NOT_APPLICABLE"
 
     # Remove markdown code fences
     sql = re.sub(r"^```(?:sql)?\s*", "", sql)
