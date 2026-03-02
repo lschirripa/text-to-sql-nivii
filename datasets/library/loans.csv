@@ -1,0 +1,16 @@
+book_title,member_name,loan_date,return_date,status
+1984,Alice Johnson,2024-11-01,2024-11-15,returned
+The Hobbit,Bob Smith,2024-11-05,,active
+Dune,Carol Williams,2024-11-10,2024-11-24,returned
+The Great Gatsby,David Brown,2024-11-12,,active
+Sapiens,Eva Davis,2024-11-15,2024-11-29,returned
+Educated,Frank Miller,2024-11-18,,active
+The Alchemist,Grace Wilson,2024-11-20,2024-12-04,returned
+The Martian,Henry Moore,2024-11-22,,active
+Atomic Habits,Isabel Taylor,2024-11-25,2024-12-09,returned
+The Silent Patient,James Anderson,2024-11-28,,active
+1984,Karen Thomas,2024-12-01,2024-12-15,returned
+Pride and Prejudice,Leo Jackson,2024-12-03,,active
+Dune,Maria White,2024-12-05,2024-12-19,returned
+The Great Gatsby,Alice Johnson,2024-12-08,,active
+Thinking Fast and Slow,Nathan Harris,2024-12-10,,active

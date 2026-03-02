@@ -40,6 +40,7 @@ from prompts import (
     build_retry_prompt,
     extract_sql,
     validate_sql,
+    FEW_SHOT_EXAMPLES,
 )
 from schema_inspector import load_schema, get_schema, DB_SCHEMA_LABEL
 
@@ -86,6 +87,16 @@ async def lifespan(app: FastAPI):
         f"Database ready — {len(schema.tables)} table(s) discovered: "
         + ", ".join(schema.table_names)
     )
+
+    # 2b. Log few-shot status (the import-time log in prompts.py fires
+    #     before logging.basicConfig, so repeat it here where it's visible)
+    if FEW_SHOT_EXAMPLES:
+        logger.info(
+            f"Few-shot examples: {len(FEW_SHOT_EXAMPLES)} loaded — "
+            + ", ".join(ex["question"][:50] for ex in FEW_SHOT_EXAMPLES)
+        )
+    else:
+        logger.warning("Few-shot examples: NONE (FEW_SHOT_FILE not set or empty)")
 
     # 3. Wait for Ollama server and ensure model is downloaded
     await wait_for_ollama()
@@ -252,12 +263,14 @@ async def _generate_sql(question: str) -> tuple[str, float]:
 
     # [2] Prompt assembly
     logger.debug(
-        f"[PROMPT ASSEMBLY] System prompt assembled "
-        f"({len(system_prompt)} chars, schema + rules + few-shot injected)"
+        f"[PROMPT ASSEMBLY] System prompt ({len(system_prompt)} chars):\n"
+        f"{system_prompt}\n"
+        f"--- END SYSTEM PROMPT ---"
     )
     logger.debug(
-        f"[PROMPT ASSEMBLY] User prompt assembled "
-        f"({len(user_prompt)} chars) for question={question!r}"
+        f"[PROMPT ASSEMBLY] User prompt ({len(user_prompt)} chars):\n"
+        f"{user_prompt}\n"
+        f"--- END USER PROMPT ---"
     )
 
     # Call Ollama

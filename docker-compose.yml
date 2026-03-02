@@ -6,10 +6,10 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: sales_db
+      POSTGRES_DB: app_db
     volumes:
-      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql
-      - ./data.csv:/data/data.csv:ro
+      - ./datasets/${DATASET:-sales}/init.sql:/docker-entrypoint-initdb.d/01-init.sql
+      - ./datasets/${DATASET:-sales}:/data:ro
       - pgdata:/var/lib/postgresql/data
     ports:
       - "5432:5432"
@@ -43,14 +43,19 @@ services:
     build: ./api
     ports:
       - "8000:8000"
+    volumes:
+      - ./datasets/${DATASET:-sales}:/data:ro
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/sales_db
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/app_db
       OLLAMA_BASE_URL: http://ollama:11434
-      MODEL_NAME: sqlcoder:7b
+      # MODEL_NAME: sqlcoder:7b
       # MODEL_NAME: qwen2.5-coder:7b
       # MODEL_NAME: qwen2.5-coder:3b
-      # MODEL_NAME: qwen2.5-coder:1.5b
+      MODEL_NAME: qwen2.5-coder:1.5b
       MAX_RETRIES: "2"
+      # Few-shot examples: auto-loaded from the active dataset.
+      # To disable: FEW_SHOT_FILE= docker compose up
+      FEW_SHOT_FILE: "${FEW_SHOT_FILE-/data/few_shot.json}"
     depends_on:
       db:
         condition: service_healthy

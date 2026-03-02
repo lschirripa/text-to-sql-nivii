@@ -96,7 +96,7 @@ async def generate(
     system: str = "",
     temperature: float = 0.1,
     max_tokens: int = 512,
-) -> str:
+) -> tuple[str, int, int]:
     """Generate a response from the Ollama model.
 
     Args:
@@ -106,7 +106,7 @@ async def generate(
         max_tokens: Maximum tokens to generate.
 
     Returns:
-        The model's text response.
+        Tuple of (response_text, prompt_tokens, completion_tokens)
     """
     async with httpx.AsyncClient(timeout=180.0) as client:
         response = await client.post(
@@ -123,7 +123,11 @@ async def generate(
             },
         )
         response.raise_for_status()
-        return response.json()["response"]
+        data = response.json()
+        response_text = data["response"]
+        prompt_tokens = data.get("prompt_eval_count", 0)
+        completion_tokens = data.get("eval_count", 0)
+        return response_text, prompt_tokens, completion_tokens
 
 
 async def health_check() -> bool:
