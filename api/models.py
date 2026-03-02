@@ -11,8 +11,8 @@ class QueryRequest(BaseModel):
         ...,
         min_length=1,
         max_length=1000,
-        description="Natural language question about the sales data",
-        examples=["What is the most bought product on Fridays?"],
+        description="Natural language question about the connected database",
+        examples=["How many records are in the database?"],
     )
 
 
@@ -20,7 +20,7 @@ class TimingInfo(BaseModel):
     """Timing breakdown for each pipeline phase (seconds)."""
 
     sql_generation: Optional[float] = Field(None, description="LLM SQL generation time")
-    db_execution: Optional[float] = Field(None, description="PostgreSQL query execution time")
+    db_execution: Optional[float] = Field(None, description="Database query execution time")
     nl_translation: Optional[float] = Field(None, description="LLM natural-language translation time")
     total: Optional[float] = Field(None, description="End-to-end request time")
 

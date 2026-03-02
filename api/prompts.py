@@ -1,111 +1,67 @@
-"""Prompting engine for text-to-SQL generation.
+"""Prompting engine for text-to-SQL generation — database-agnostic.
 
-Implements the quality mitigation strategy for a 7B model:
-1. Full schema injection (every request sees the DDL + view)
-2. Few-shot examples (8 curated pairs covering edge cases)
+The schema injected into every prompt is discovered dynamically at startup
+by schema_inspector.py and passed in by the caller. No table names or
+domain-specific knowledge are hardcoded here.
+
+Implements the quality mitigation strategy:
+1. Full schema injection (every request sees the live DDL)
+2. Optional few-shot examples (loaded from FEW_SHOT_FILE env var or empty)
 3. Constrained output format (SQL only, no markdown)
-4. Column value hints (prevents string literal guessing)
-5. Business context hints (returns, phantom products, credit notes)
-6. SQL extraction and cleanup (strips markdown, fixes formatting)
-7. Retry prompt (feeds errors back to the model)
+4. SQL extraction and cleanup (strips markdown, fixes formatting)
+5. Retry prompt (feeds DB errors back to the model for self-correction)
+
+Environment variables
+---------------------
+FEW_SHOT_FILE : path to a JSON file containing few-shot examples.
+                Format: [{"question": "...", "sql": "..."}, ...]
+                When not set, no few-shot examples are injected.
 """
 
+import json
+import logging
+import os
 import re
+
 import sqlparse
 
-# ---------------------------------------------------------------------------
-# Schema definition — injected into every text-to-SQL prompt
-# ---------------------------------------------------------------------------
-
-TABLE_SCHEMA = """CREATE TABLE sales (
-    id SERIAL PRIMARY KEY,
-    date DATE NOT NULL,                    -- Transaction date (e.g., '2024-10-04')
-    week_day VARCHAR(20) NOT NULL,         -- Full English day name: 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'
-    hour TIME NOT NULL,                    -- Time of sale (e.g., '09:40:00', '16:55:00'). Supports TIME comparisons and EXTRACT(HOUR FROM hour).
-    ticket_number VARCHAR(50) NOT NULL,    -- Invoice/receipt ID. Prefixes: 'FCB'/'FCA' = sales receipts, 'NCB'/'NCA' = credit notes (refunds).
-    waiter INTEGER NOT NULL,               -- Staff ID. Values: 0, 51, 52, 101, 102, 103, 104, 105, 116. Waiter 0 is a system placeholder (only 2 rows).
-    product_name VARCHAR(200) NOT NULL,    -- Product name in Spanish. 'ART. INEXISTENTE' is a POS void/placeholder, not a real product.
-    quantity NUMERIC NOT NULL,             -- Units sold (positive) or returned (negative). Usually whole numbers, occasionally 0.5.
-    unitary_price NUMERIC NOT NULL,        -- Price per unit in ARS. Can be 0 for promotional/bundled items.
-    total NUMERIC NOT NULL                 -- Line item total = quantity * unitary_price. Negative values indicate returns.
-);
-
--- CLEAN VIEW (excludes phantom products and credit note refunds):
-CREATE VIEW sales_clean AS
-SELECT * FROM sales
-WHERE product_name != 'ART. INEXISTENTE'
-  AND ticket_number NOT LIKE 'NC%';
-
--- Use sales_clean for general sales questions.
--- Use the raw sales table ONLY when the question is specifically about returns, refunds, or credit notes.
-
--- 24,212 rows. Food/confectionery business. Date range: 2024-09-21 to 2024-11-20.
--- Each row is a LINE ITEM. A single ticket_number groups all items in one transaction."""
+logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
-# Few-shot examples — teach the model common query patterns + edge cases
+# Optional few-shot examples — loaded from an external file at import time
 # ---------------------------------------------------------------------------
 
-FEW_SHOT_EXAMPLES = [
-    {
-        "question": "What is the most bought product on Fridays?",
-        "sql": "SELECT product_name, SUM(quantity) AS total_quantity FROM sales_clean WHERE week_day = 'Friday' GROUP BY product_name ORDER BY total_quantity DESC LIMIT 1;",
-    },
-    {
-        "question": "How many transactions were made in November 2024?",
-        "sql": "SELECT COUNT(DISTINCT ticket_number) AS transaction_count FROM sales_clean WHERE date >= '2024-11-01' AND date < '2024-12-01';",
-    },
-    {
-        "question": "What is the total revenue per day of the week?",
-        "sql": "SELECT week_day, SUM(total) AS revenue FROM sales_clean GROUP BY week_day ORDER BY revenue DESC;",
-    },
-    {
-        "question": "Which waiter sold the most products?",
-        "sql": "SELECT waiter, SUM(quantity) AS total_sold FROM sales_clean WHERE waiter != 0 GROUP BY waiter ORDER BY total_sold DESC LIMIT 1;",
-    },
-    {
-        "question": "What are the top 5 most expensive products?",
-        "sql": "SELECT product_name, MAX(unitary_price) AS price FROM sales_clean WHERE unitary_price > 0 GROUP BY product_name ORDER BY price DESC LIMIT 5;",
-    },
-    {
-        "question": "How many alfajores were sold in total?",
-        "sql": "SELECT SUM(quantity) AS total_alfajores FROM sales_clean WHERE LOWER(product_name) LIKE '%alfajor%';",
-    },
-    {
-        "question": "What are the peak sales hours?",
-        "sql": "SELECT EXTRACT(HOUR FROM hour) AS sale_hour, COUNT(*) AS num_sales FROM sales_clean GROUP BY sale_hour ORDER BY num_sales DESC LIMIT 5;",
-    },
-    {
-        "question": "Show all returned products",
-        "sql": "SELECT product_name, quantity, total, ticket_number FROM sales WHERE quantity < 0 ORDER BY total ASC;",
-    },
-]
+FEW_SHOT_FILE: str = os.getenv("FEW_SHOT_FILE", "")
+FEW_SHOT_EXAMPLES: list[dict] = []
+
+if FEW_SHOT_FILE:
+    try:
+        with open(FEW_SHOT_FILE) as _f:
+            FEW_SHOT_EXAMPLES = json.load(_f)
+        logger.info(
+            f"Loaded {len(FEW_SHOT_EXAMPLES)} few-shot examples from {FEW_SHOT_FILE!r}"
+        )
+    except Exception as _e:
+        logger.warning(f"Could not load FEW_SHOT_FILE={FEW_SHOT_FILE!r}: {_e}")
 
 # ---------------------------------------------------------------------------
-# System prompts
+# System prompts — schema-agnostic, schema injected at call time
 # ---------------------------------------------------------------------------
 
-SYSTEM_PROMPT_SQL = """You are a PostgreSQL SQL expert. Given a natural language question, generate a SQL query to answer it.
+SYSTEM_PROMPT_SQL = """You are a PostgreSQL SQL expert. Given a natural language question and a database schema, generate a SQL query that answers the question.
 
 DATABASE SCHEMA:
 {schema}
 
 RULES:
 1. Output ONLY the SQL query. No explanations, no markdown, no code blocks, no comments.
-2. Use ONLY the columns and tables/views listed in the schema above.
-3. Use sales_clean for general questions. Use the raw sales table only for questions about returns, refunds, or credit notes.
-4. The week_day column contains FULL English day names (e.g., 'Friday', NOT 'Fri').
-5. The hour column is TIME type — use EXTRACT(HOUR FROM hour) for hour grouping, and TIME comparisons like hour >= '09:00' AND hour < '17:00'.
-6. For date filtering use standard DATE comparisons (e.g., date >= '2024-10-01').
-7. When asked about "most bought" or "most sold", use SUM(quantity).
-8. When asked about "revenue", "income", or "sales amount", use SUM(total).
-9. Each row is a line item. Use COUNT(DISTINCT ticket_number) for counting transactions/tickets.
-10. When searching for product categories (e.g., "alfajores", "conitos"), use LOWER(product_name) LIKE '%keyword%'.
-11. Exclude waiter 0 from waiter-specific analyses (it is a system placeholder).
-12. Always end your query with a semicolon.
-13. Use LIMIT when returning "top N" results.
-14. Do NOT use tables or columns that are not in the schema.
-15. If the question is NOT related to the sales database (e.g., general knowledge, trivia, math, personal opinions), output ONLY the word: NOT_APPLICABLE"""
+2. Use ONLY the tables and columns listed in the schema above.
+3. Always end your query with a semicolon.
+4. Use LIMIT when returning "top N" results.
+5. Do NOT reference tables or columns that are not in the schema.
+6. When filtering on text columns, use LOWER(column) LIKE '%keyword%' for case-insensitive search.
+7. For counting distinct entities use COUNT(DISTINCT column).
+8. If the question is NOT related to the data described in the schema, output ONLY the word: NOT_APPLICABLE"""
 
 
 SYSTEM_PROMPT_NL = """You are a helpful assistant that converts SQL query results into clear, human-readable answers.
@@ -116,8 +72,7 @@ RULES:
 3. Format large numbers with commas for readability (e.g., 1,234,567).
 4. If results are empty, say no data was found.
 5. Do NOT mention SQL, tables, columns, or technical details.
-6. Do NOT use dollar signs ($) for currency. Use "ARS" or just state the number.
-7. Answer in the same language as the original question (if Spanish, answer in Spanish)."""
+6. Answer in the same language as the original question."""
 
 
 # ---------------------------------------------------------------------------
@@ -125,23 +80,36 @@ RULES:
 # ---------------------------------------------------------------------------
 
 
-def build_text_to_sql_prompt(question: str) -> tuple[str, str]:
+def build_text_to_sql_prompt(
+    question: str,
+    schema: str,
+    few_shots: list[dict] | None = None,
+) -> tuple[str, str]:
     """Build the system + user prompts for text-to-SQL generation.
 
+    Args:
+        question:  The natural language question from the user.
+        schema:    DDL-like schema text from schema_inspector (injected at runtime).
+        few_shots: Optional list of {"question": ..., "sql": ...} dicts.
+                   Defaults to the module-level FEW_SHOT_EXAMPLES.
+
     Returns:
-        (system_prompt, user_prompt) tuple
+        (system_prompt, user_prompt) tuple.
     """
-    system = SYSTEM_PROMPT_SQL.format(schema=TABLE_SCHEMA)
+    system = SYSTEM_PROMPT_SQL.format(schema=schema)
 
-    # Format few-shot examples
-    examples = "\n\n".join(
-        f"Question: {ex['question']}\nSQL: {ex['sql']}" for ex in FEW_SHOT_EXAMPLES
-    )
+    examples = few_shots if few_shots is not None else FEW_SHOT_EXAMPLES
 
-    user_prompt = f"""{examples}
+    if examples:
+        examples_block = "\n\n".join(
+            f"Question: {ex['question']}\nSQL: {ex['sql']}" for ex in examples
+        )
+        user_prompt = f"""{examples_block}
 
 Question: {question}
 SQL:"""
+    else:
+        user_prompt = f"Question: {question}\nSQL:"
 
     return system, user_prompt
 
@@ -177,14 +145,23 @@ Provide a clear, natural language answer to the original question based on these
 
 
 def build_retry_prompt(
-    question: str, failed_sql: str, error: str
+    question: str,
+    failed_sql: str,
+    error: str,
+    schema: str,
 ) -> tuple[str, str]:
     """Build a retry prompt when generated SQL fails execution.
 
+    Args:
+        question:   The original user question.
+        failed_sql: The SQL that caused the error.
+        error:      The database error message.
+        schema:     DDL-like schema text (same as used in the initial prompt).
+
     Returns:
-        (system_prompt, user_prompt) tuple
+        (system_prompt, user_prompt) tuple.
     """
-    system = SYSTEM_PROMPT_SQL.format(schema=TABLE_SCHEMA)
+    system = SYSTEM_PROMPT_SQL.format(schema=schema)
 
     user_prompt = f"""The following SQL query was generated for the question but failed:
 
