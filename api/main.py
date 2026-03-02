@@ -3,7 +3,10 @@
 Endpoints:
     POST /query   — Receive a natural language question, generate SQL, execute, return results
     GET  /health  — System health check (DB + Ollama connectivity)
-    GET  /schema  — Return the database schema (for debugging / transparency)
+    GET  /schema  — Return the database schema discovered at startup (for debugging / transparency)
+
+The API is database-agnostic: the schema is introspected from the live
+database at startup via schema_inspector.py and injected into every prompt.
 """
 
 import decimal
@@ -22,7 +25,7 @@ from database import (
     init_pool,
     close_pool,
     execute_query,
-    get_row_count,
+    get_pool,
     health_check as db_health_check,
 )
 from ollama_client import (
@@ -37,8 +40,9 @@ from prompts import (
     build_retry_prompt,
     extract_sql,
     validate_sql,
-    TABLE_SCHEMA,
+    FEW_SHOT_EXAMPLES,
 )
+from schema_inspector import load_schema, get_schema, DB_SCHEMA_LABEL
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -76,10 +80,25 @@ async def lifespan(app: FastAPI):
 
     # 1. Initialize database connection pool
     await init_pool()
-    row_count = await get_row_count()
-    logger.info(f"Database ready — {row_count:,} rows in sales table")
 
-    # 2. Wait for Ollama server and ensure model is downloaded
+    # 2. Introspect the live database schema (database-agnostic)
+    schema = await load_schema(get_pool())
+    logger.info(
+        f"Database ready — {len(schema.tables)} table(s) discovered: "
+        + ", ".join(schema.table_names)
+    )
+
+    # 2b. Log few-shot status (the import-time log in prompts.py fires
+    #     before logging.basicConfig, so repeat it here where it's visible)
+    if FEW_SHOT_EXAMPLES:
+        logger.info(
+            f"Few-shot examples: {len(FEW_SHOT_EXAMPLES)} loaded — "
+            + ", ".join(ex["question"][:50] for ex in FEW_SHOT_EXAMPLES)
+        )
+    else:
+        logger.warning("Few-shot examples: NONE (FEW_SHOT_FILE not set or empty)")
+
+    # 3. Wait for Ollama server and ensure model is downloaded
     await wait_for_ollama()
     await pull_model()
     logger.info("Model ready — API is now accepting requests")
@@ -99,10 +118,11 @@ app = FastAPI(
     title="Text-to-SQL API",
     description=(
         "Translates natural language questions into SQL queries, "
-        "executes them against a sales database, and returns "
-        "human-readable answers."
+        "executes them against any connected database, and returns "
+        "human-readable answers. The schema is discovered automatically "
+        "from the live database at startup."
     ),
-    version="1.0.0",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -133,8 +153,13 @@ async def health():
 
 @app.get("/schema")
 async def schema():
-    """Return the database schema for debugging / transparency."""
-    return {"schema": TABLE_SCHEMA}
+    """Return database metadata: active dataset, discovered schema, and example questions."""
+    return {
+        "dataset": os.getenv("DATASET", "sales"),
+        "schema": get_schema().ddl_text,
+        "tables": get_schema().table_names,
+        "example_questions": [ex["question"] for ex in FEW_SHOT_EXAMPLES],
+    }
 
 
 @app.post("/query", response_model=QueryResponse)
@@ -167,13 +192,12 @@ async def query(request: QueryRequest):
 
     # Out-of-scope guard
     if sql == "NOT_APPLICABLE":
-        logger.info("[OUT OF SCOPE] Question not related to sales database")
+        logger.info("[OUT OF SCOPE] Question not related to the connected database")
         return _early_response(
             question=question,
-            sql="-- Question is not related to the sales database",
+            sql="-- Question is not related to the connected database",
             nl_answer=(
-                "Sorry, I can only answer questions related to the sales database "
-                "(products, transactions, revenue, waiters, etc.). "
+                f"Sorry, I can only answer questions related to {DB_SCHEMA_LABEL}. "
                 "Could you rephrase your question?"
             ),
             sql_gen_time=sql_gen_time,
@@ -236,22 +260,25 @@ async def _generate_sql(question: str) -> tuple[str, float]:
     Raises:
         HTTPException 503 if the model is unreachable.
     """
-    system_prompt, user_prompt = build_text_to_sql_prompt(question)
+    schema_ddl = get_schema().ddl_text
+    system_prompt, user_prompt = build_text_to_sql_prompt(question, schema=schema_ddl)
 
     # [2] Prompt assembly
     logger.debug(
-        f"[PROMPT ASSEMBLY] System prompt assembled "
-        f"({len(system_prompt)} chars, schema + rules + few-shot injected)"
+        f"[PROMPT ASSEMBLY] System prompt ({len(system_prompt)} chars):\n"
+        f"{system_prompt}\n"
+        f"--- END SYSTEM PROMPT ---"
     )
     logger.debug(
-        f"[PROMPT ASSEMBLY] User prompt assembled "
-        f"({len(user_prompt)} chars) for question={question!r}"
+        f"[PROMPT ASSEMBLY] User prompt ({len(user_prompt)} chars):\n"
+        f"{user_prompt}\n"
+        f"--- END USER PROMPT ---"
     )
 
     # Call Ollama
     try:
         t0 = time.perf_counter()
-        raw_response = await generate(
+        raw_response, prompt_tokens, completion_tokens = await generate(
             prompt=user_prompt, system=system_prompt, temperature=0.1
         )
         sql_gen_time = time.perf_counter() - t0
@@ -266,7 +293,11 @@ async def _generate_sql(question: str) -> tuple[str, float]:
         f"[LLM RAW RESPONSE] ({len(raw_response)} chars) "
         f"{raw_response[:120]!r}..."
     )
-    logger.info(f"[LLM TIMING] SQL generation took {sql_gen_time:.2f}s")
+    logger.info(
+        f"[LLM TIMING] SQL generation took {sql_gen_time:.2f}s | "
+        f"tokens: prompt={prompt_tokens}, completion={completion_tokens}, "
+        f"total={prompt_tokens + completion_tokens}"
+    )
 
     # [4] Extract and log parsed SQL
     sql = extract_sql(raw_response)
@@ -305,7 +336,7 @@ async def _execute_with_retries(
             error = str(e)
             logger.error(
                 f"[DB EXECUTION ERROR] Attempt {attempt + 1}/{MAX_RETRIES + 1} "
-                f"| PostgreSQL error: {error}"
+                f"| DB error: {error}"
             )
 
         # No more retries left — break with the error
@@ -333,7 +364,10 @@ async def _retry_sql_generation(
     Returns:
         (new_sql, is_valid) — the corrected SQL and whether it passed validation.
     """
-    retry_system, retry_prompt = build_retry_prompt(question, failed_sql, db_error)
+    schema_ddl = get_schema().ddl_text
+    retry_system, retry_prompt = build_retry_prompt(
+        question, failed_sql, db_error, schema=schema_ddl
+    )
     logger.warning(
         f"[RETRY {retry_num}/{MAX_RETRIES}] "
         f"Feeding error back to model "
@@ -342,7 +376,7 @@ async def _retry_sql_generation(
 
     try:
         t0 = time.perf_counter()
-        raw_response = await generate(
+        raw_response, prompt_tokens, completion_tokens = await generate(
             prompt=retry_prompt, system=retry_system, temperature=0.1
         )
         retry_gen_time = time.perf_counter() - t0
@@ -351,7 +385,11 @@ async def _retry_sql_generation(
             f"[RETRY LLM RAW RESPONSE] ({len(raw_response)} chars) "
             f"{raw_response[:120]!r}..."
         )
-        logger.info(f"[LLM TIMING] Retry generation took {retry_gen_time:.2f}s")
+        logger.info(
+            f"[LLM TIMING] Retry generation took {retry_gen_time:.2f}s | "
+            f"tokens: prompt={prompt_tokens}, completion={completion_tokens}, "
+            f"total={prompt_tokens + completion_tokens}"
+        )
 
         new_sql = extract_sql(raw_response)
         logger.info(f"[RETRY PARSED SQL] Attempt {retry_num + 1}: {new_sql}")
@@ -388,7 +426,7 @@ async def _translate_to_nl(
         )
 
         t0 = time.perf_counter()
-        nl_raw = await generate(
+        nl_raw, prompt_tokens, completion_tokens = await generate(
             prompt=nl_prompt, system=nl_system, temperature=0.3, max_tokens=256
         )
         nl_gen_time = time.perf_counter() - t0
@@ -397,7 +435,11 @@ async def _translate_to_nl(
             f"[NL TRANSLATION] Raw response ({len(nl_raw)} chars): "
             f"{nl_raw[:120]!r}..."
         )
-        logger.info(f"[LLM TIMING] NL translation took {nl_gen_time:.2f}s")
+        logger.info(
+            f"[LLM TIMING] NL translation took {nl_gen_time:.2f}s | "
+            f"tokens: prompt={prompt_tokens}, completion={completion_tokens}, "
+            f"total={prompt_tokens + completion_tokens}"
+        )
         return nl_raw.strip(), nl_gen_time
 
     except Exception as e:

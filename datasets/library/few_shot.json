@@ -1,0 +1,22 @@
+[
+  {
+    "question": "How many books are in the library?",
+    "sql": "SELECT COUNT(*) AS total_books FROM books;"
+  },
+  {
+    "question": "Which books are currently on loan?",
+    "sql": "SELECT book_title, member_name, loan_date FROM loans WHERE status = 'active' ORDER BY loan_date DESC;"
+  },
+  {
+    "question": "What is the most popular genre by number of books?",
+    "sql": "SELECT genre, COUNT(*) AS num_books FROM books GROUP BY genre ORDER BY num_books DESC LIMIT 1;"
+  },
+  {
+    "question": "Who has borrowed the most books?",
+    "sql": "SELECT member_name, COUNT(*) AS total_loans FROM loans GROUP BY member_name ORDER BY total_loans DESC LIMIT 1;"
+  },
+  {
+    "question": "Which science fiction books are available?",
+    "sql": "SELECT title, author, copies_available FROM books WHERE LOWER(genre) LIKE '%science fiction%' AND copies_available > 0 ORDER BY title;"
+  }
+]

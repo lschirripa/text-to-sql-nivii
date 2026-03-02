@@ -1,0 +1,31 @@
+first_name,last_name,department,position,salary,hire_date,is_active
+Alice,Johnson,Engineering,Senior Developer,95000,2019-03-15,true
+Bob,Smith,Engineering,Junior Developer,62000,2022-07-01,true
+Carol,Williams,Engineering,Tech Lead,110000,2017-06-20,true
+David,Brown,Engineering,DevOps Engineer,88000,2020-11-10,true
+Eva,Davis,Marketing,Marketing Manager,82000,2018-04-12,true
+Frank,Miller,Marketing,Content Strategist,65000,2021-09-05,true
+Grace,Wilson,Marketing,SEO Specialist,58000,2023-01-16,true
+Henry,Moore,Sales,Sales Director,105000,2016-08-01,true
+Isabel,Taylor,Sales,Account Executive,72000,2020-02-28,true
+James,Anderson,Sales,Account Executive,70000,2021-05-14,true
+Karen,Thomas,Sales,Sales Rep,55000,2023-06-01,true
+Leo,Jackson,HR,HR Manager,78000,2018-10-22,true
+Maria,White,HR,Recruiter,60000,2022-03-07,true
+Nathan,Harris,Finance,CFO,130000,2015-01-10,true
+Olivia,Martin,Finance,Accountant,68000,2020-08-19,true
+Peter,Garcia,Finance,Financial Analyst,74000,2021-11-30,true
+Quinn,Martinez,Engineering,QA Engineer,72000,2019-12-01,true
+Rachel,Robinson,Engineering,Frontend Developer,85000,2020-06-15,true
+Sam,Clark,Marketing,Graphic Designer,61000,2022-01-20,true
+Tina,Rodriguez,Engineering,Backend Developer,90000,2019-09-08,true
+Uma,Lewis,Sales,Account Executive,71000,2022-08-25,true
+Victor,Lee,Engineering,Data Engineer,92000,2020-04-03,true
+Wendy,Walker,HR,HR Coordinator,52000,2023-02-14,true
+Xavier,Hall,Finance,Controller,98000,2017-07-11,true
+Yolanda,Allen,Marketing,VP Marketing,115000,2016-03-25,true
+Zach,Young,Engineering,Intern,40000,2024-06-01,false
+Anna,King,Sales,Sales Rep,54000,2023-09-12,true
+Ben,Wright,Engineering,Senior Developer,97000,2018-05-20,true
+Clara,Lopez,Finance,Payroll Specialist,59000,2021-04-18,true
+Derek,Hill,Engineering,Staff Engineer,120000,2015-11-02,true

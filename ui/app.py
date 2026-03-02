@@ -5,6 +5,9 @@ Provides a clean interface for:
 - Viewing generated SQL (transparency)
 - Viewing query results as a table
 - Reading the natural language answer
+
+The UI is fully dynamic: the active dataset name and example questions
+are fetched from the API's /schema endpoint at page load.
 """
 
 import streamlit as st
@@ -33,25 +36,41 @@ if "question" not in st.session_state:
 if "last_result" not in st.session_state:
     st.session_state.last_result = None
 
+
+# ---------------------------------------------------------------------------
+# Fetch dataset metadata from the API (cached to avoid repeated calls)
+# ---------------------------------------------------------------------------
+
+@st.cache_data(ttl=60)
+def _fetch_schema_info() -> dict | None:
+    """Fetch dataset metadata (name, tables, example questions) from the API."""
+    try:
+        resp = requests.get(f"{API_URL}/schema", timeout=5)
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        pass
+    return None
+
+
+schema_info = _fetch_schema_info()
+dataset_name = schema_info.get("dataset", "unknown") if schema_info else "unknown"
+example_questions = schema_info.get("example_questions", []) if schema_info else []
+table_names = schema_info.get("tables", []) if schema_info else []
+
 # ---------------------------------------------------------------------------
 # Sidebar — example questions + system status
 # ---------------------------------------------------------------------------
 
-EXAMPLES = [
-    "What is the most bought product on Fridays?",
-    "Show total revenue by day of the week",
-    "Which waiter has the highest total sales?",
-    "What are the top 5 most sold products?",
-    "How many transactions were there in October 2024?",
-    "What is the average ticket total?",
-]
-
 with st.sidebar:
     st.header("Example Questions")
-    st.caption("Click any example to populate the input field.")
-    for ex in EXAMPLES:
-        if st.button(ex, key=f"ex_{hash(ex)}", use_container_width=True):
-            st.session_state.question = ex
+    if example_questions:
+        st.caption("Click any example to populate the input field.")
+        for ex in example_questions:
+            if st.button(ex, key=f"ex_{hash(ex)}", use_container_width=True):
+                st.session_state.question = ex
+    else:
+        st.caption("No example questions available.")
 
     st.divider()
 
@@ -65,6 +84,7 @@ with st.sidebar:
         col1.metric("Database", db_status)
         col2.metric("Ollama", ollama_status)
         st.caption(f"Model: `{health.get('model', 'unknown')}`")
+        st.caption(f"Dataset: `{dataset_name}`")
     except requests.exceptions.ConnectionError:
         st.warning(
             "API not reachable. If this is the first startup, "
@@ -79,17 +99,27 @@ with st.sidebar:
 # ---------------------------------------------------------------------------
 
 st.title("Natural Language SQL Query")
-st.caption(
-    "Ask questions about the sales data in plain English or Spanish. "
-    "The system generates SQL, executes it, and explains the results."
-)
+
+if table_names:
+    tables_str = ", ".join(f"`{t}`" for t in table_names)
+    st.caption(
+        f"Connected to the **{dataset_name}** dataset ({tables_str}). "
+        "Ask questions in plain English — the system generates SQL, "
+        "executes it, and explains the results."
+    )
+else:
+    st.caption(
+        "Ask questions in plain English. "
+        "The system generates SQL, executes it, and explains the results."
+    )
 
 # Query input form
+placeholder = example_questions[0] if example_questions else "e.g., How many records are there?"
 with st.form("query_form", clear_on_submit=False):
     question = st.text_input(
         "Your question:",
         value=st.session_state.question,
-        placeholder="e.g., What is the most bought product on Fridays?",
+        placeholder=f"e.g., {placeholder}",
     )
     submitted = st.form_submit_button("Ask", type="primary", use_container_width=True)
 

@@ -2,6 +2,9 @@
 
 Uses asyncpg for async PostgreSQL access. All generated SQL is
 executed within READ ONLY transactions for safety.
+
+The module is intentionally database-agnostic: no table names are
+hardcoded here. Schema discovery is delegated to schema_inspector.py.
 """
 
 import asyncio
@@ -87,17 +90,18 @@ async def execute_query(sql: str, max_rows: int = 500) -> list[dict]:
             return result
 
 
-async def get_row_count() -> int:
-    """Get the total number of rows in the sales table."""
-    async with _pool.acquire() as conn:
-        return await conn.fetchval("SELECT COUNT(*) FROM sales")
+def get_pool() -> asyncpg.Pool:
+    """Return the active connection pool (used by schema_inspector)."""
+    if _pool is None:
+        raise RuntimeError("Connection pool has not been initialized.")
+    return _pool
 
 
 async def health_check() -> bool:
-    """Check if the database is reachable and has data."""
+    """Check if the database is reachable (database-agnostic)."""
     try:
         async with _pool.acquire() as conn:
-            count = await conn.fetchval("SELECT COUNT(*) FROM sales")
-            return count > 0
+            await conn.fetchval("SELECT 1")
+            return True
     except Exception:
         return False

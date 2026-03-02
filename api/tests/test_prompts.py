@@ -3,6 +3,9 @@
 These are pure-function tests: no async, no mocking, no external dependencies.
 They verify the prompt-engineering and SQL-cleaning logic that sits between
 the LLM's raw output and the database execution layer.
+
+Since the schema is now injected dynamically, a minimal fake schema is used
+in tests that exercise prompt assembly.
 """
 
 import pytest
@@ -13,9 +16,21 @@ from prompts import (
     build_text_to_sql_prompt,
     build_nl_translation_prompt,
     build_retry_prompt,
-    TABLE_SCHEMA,
-    FEW_SHOT_EXAMPLES,
 )
+
+# Minimal fake schema used across prompt-building tests.
+FAKE_SCHEMA = (
+    "CREATE TABLE orders (\n"
+    "    id INTEGER NOT NULL,\n"
+    "    customer VARCHAR NOT NULL,\n"
+    "    total NUMERIC NOT NULL\n"
+    ");"
+)
+
+# Minimal few-shot examples used across prompt-building tests.
+FAKE_FEW_SHOTS = [
+    {"question": "How many orders?", "sql": "SELECT COUNT(*) FROM orders;"},
+]
 
 
 # ---------------------------------------------------------------------------
@@ -162,33 +177,43 @@ class TestBuildTextToSQLPrompt:
     """Verify prompt assembly injects schema, examples, and question correctly."""
 
     def test_returns_tuple_of_two_strings(self):
-        system, user = build_text_to_sql_prompt("What is the total revenue?")
+        system, user = build_text_to_sql_prompt(
+            "What is the total revenue?", schema=FAKE_SCHEMA
+        )
         assert isinstance(system, str)
         assert isinstance(user, str)
 
-    def test_system_prompt_contains_schema(self):
-        system, _ = build_text_to_sql_prompt("test")
-        assert "CREATE TABLE sales" in system
-        assert "sales_clean" in system
+    def test_system_prompt_contains_injected_schema(self):
+        system, _ = build_text_to_sql_prompt("test", schema=FAKE_SCHEMA)
+        assert "CREATE TABLE orders" in system
+        assert "customer" in system
 
     def test_system_prompt_contains_rules(self):
-        system, _ = build_text_to_sql_prompt("test")
+        system, _ = build_text_to_sql_prompt("test", schema=FAKE_SCHEMA)
         assert "NOT_APPLICABLE" in system
         assert "RULES" in system
 
     def test_user_prompt_contains_question(self):
-        _, user = build_text_to_sql_prompt("What is the total revenue?")
+        _, user = build_text_to_sql_prompt(
+            "What is the total revenue?", schema=FAKE_SCHEMA
+        )
         assert "What is the total revenue?" in user
 
     def test_user_prompt_ends_with_sql_marker(self):
-        _, user = build_text_to_sql_prompt("test")
+        _, user = build_text_to_sql_prompt("test", schema=FAKE_SCHEMA)
         assert user.strip().endswith("SQL:")
 
-    def test_user_prompt_contains_all_few_shot_examples(self):
-        _, user = build_text_to_sql_prompt("test")
-        for ex in FEW_SHOT_EXAMPLES:
+    def test_user_prompt_contains_passed_few_shot_examples(self):
+        _, user = build_text_to_sql_prompt(
+            "test", schema=FAKE_SCHEMA, few_shots=FAKE_FEW_SHOTS
+        )
+        for ex in FAKE_FEW_SHOTS:
             assert ex["question"] in user
             assert ex["sql"] in user
+
+    def test_no_few_shots_still_ends_with_sql_marker(self):
+        _, user = build_text_to_sql_prompt("test", schema=FAKE_SCHEMA, few_shots=[])
+        assert user.strip().endswith("SQL:")
 
 
 # ---------------------------------------------------------------------------
@@ -237,20 +262,22 @@ class TestBuildRetryPrompt:
     """Verify retry prompt feeds the error context back to the model."""
 
     def test_returns_tuple(self):
-        result = build_retry_prompt("q", "SELECT x;", "column does not exist")
+        result = build_retry_prompt(
+            "q", "SELECT x;", "column does not exist", schema=FAKE_SCHEMA
+        )
         assert isinstance(result, tuple)
         assert len(result) == 2
 
-    def test_system_prompt_contains_schema(self):
-        system, _ = build_retry_prompt("q", "sql", "error")
-        assert "CREATE TABLE sales" in system
-        assert "sales_clean" in system
+    def test_system_prompt_contains_injected_schema(self):
+        system, _ = build_retry_prompt("q", "sql", "error", schema=FAKE_SCHEMA)
+        assert "CREATE TABLE orders" in system
 
     def test_includes_failed_sql_and_error(self):
         _, user = build_retry_prompt(
             "What is revenue?",
-            "SELECT revnue FROM sales;",
+            "SELECT revnue FROM orders;",
             "column 'revnue' does not exist",
+            schema=FAKE_SCHEMA,
         )
         assert "revnue" in user
         assert "column" in user
@@ -260,5 +287,6 @@ class TestBuildRetryPrompt:
             "What is the total revenue?",
             "SELECT bad;",
             "error",
+            schema=FAKE_SCHEMA,
         )
         assert "What is the total revenue?" in user

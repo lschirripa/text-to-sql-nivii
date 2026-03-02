@@ -1,15 +1,13 @@
 services:
-  # --- Database Service ---
-  # PostgreSQL with automatic CSV loading via init script
   db:
     image: postgres:16-alpine
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: sales_db
+      POSTGRES_DB: app_db
     volumes:
-      - ./db/init.sql:/docker-entrypoint-initdb.d/01-init.sql
-      - ./data.csv:/data/data.csv:ro
+      - ./datasets/${DATASET:-sales}/init.sql:/docker-entrypoint-initdb.d/01-init.sql
+      - ./datasets/${DATASET:-sales}:/data:ro
       - pgdata:/var/lib/postgresql/data
     ports:
       - "5432:5432"
@@ -19,38 +17,26 @@ services:
       timeout: 5s
       retries: 5
 
-  # --- Model Service ---
-  # Ollama hosts the text-to-SQL model (and NL translation for bonus task)
   ollama:
     image: ollama/ollama:latest
     ports:
       - "11434:11434"
     volumes:
       - ollama_data:/root/.ollama
-    # GPU support: uncomment the deploy block below if you have an NVIDIA GPU
-    # and nvidia-container-toolkit installed.
-    # deploy:
-    #   resources:
-    #     reservations:
-    #       devices:
-    #         - driver: nvidia
-    #           count: 1
-    #           capabilities: [gpu]
 
-  # --- API Service ---
-  # FastAPI orchestrator: connects DB + Ollama, exposes /query endpoint
   api:
     build: ./api
     ports:
       - "8000:8000"
+    volumes:
+      - ./datasets/${DATASET:-sales}:/data:ro
     environment:
-      DATABASE_URL: postgresql://postgres:postgres@db:5432/sales_db
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/app_db
       OLLAMA_BASE_URL: http://ollama:11434
-      MODEL_NAME: sqlcoder:7b
-      # MODEL_NAME: qwen2.5-coder:7b
-      # MODEL_NAME: qwen2.5-coder:3b
-      # MODEL_NAME: qwen2.5-coder:1.5b
+      MODEL_NAME: ${MODEL_NAME:-qwen2.5-coder:7b}
+      DATASET: ${DATASET:-sales}
       MAX_RETRIES: "2"
+      FEW_SHOT_FILE: "${FEW_SHOT_FILE-/data/few_shot.json}"
     depends_on:
       db:
         condition: service_healthy
@@ -63,8 +49,6 @@ services:
       retries: 30
       start_period: 30s
 
-  # --- UI Service ---
-  # Streamlit frontend for natural language querying
   ui:
     build: ./ui
     ports:

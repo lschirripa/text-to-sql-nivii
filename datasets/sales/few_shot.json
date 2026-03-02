@@ -1,0 +1,22 @@
+[
+  {
+    "question": "What is the total revenue?",
+    "sql": "SELECT SUM(total) AS total_revenue FROM sales;"
+  },
+  {
+    "question": "What are the top 5 most sold products by quantity?",
+    "sql": "SELECT product_name, SUM(quantity) AS total_quantity FROM sales GROUP BY product_name ORDER BY total_quantity DESC LIMIT 5;"
+  },
+  {
+    "question": "How many sales happened after 6 PM?",
+    "sql": "SELECT COUNT(*) AS evening_sales FROM sales WHERE EXTRACT(HOUR FROM hour) >= 18;"
+  },
+  {
+    "question": "What is the total revenue per day of the week?",
+    "sql": "SELECT week_day, SUM(total) AS revenue FROM sales GROUP BY week_day ORDER BY revenue DESC;"
+  },
+  {
+    "question": "How many alfajores were sold in total?",
+    "sql": "SELECT SUM(quantity) AS total_alfajores FROM sales WHERE LOWER(product_name) LIKE '%alfajor%';"
+  }
+]

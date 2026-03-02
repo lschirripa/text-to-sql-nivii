@@ -1,0 +1,22 @@
+[
+  {
+    "question": "How many employees are there?",
+    "sql": "SELECT COUNT(*) AS total_employees FROM employees WHERE is_active = true;"
+  },
+  {
+    "question": "Who earns the highest salary?",
+    "sql": "SELECT first_name, last_name, salary FROM employees WHERE is_active = true ORDER BY salary DESC LIMIT 1;"
+  },
+  {
+    "question": "What is the average salary per department?",
+    "sql": "SELECT department, AVG(salary) AS avg_salary FROM employees WHERE is_active = true GROUP BY department ORDER BY avg_salary DESC;"
+  },
+  {
+    "question": "How many people work in each department?",
+    "sql": "SELECT department, COUNT(*) AS headcount FROM employees WHERE is_active = true GROUP BY department ORDER BY headcount DESC;"
+  },
+  {
+    "question": "Who was hired most recently?",
+    "sql": "SELECT first_name, last_name, department, hire_date FROM employees WHERE is_active = true ORDER BY hire_date DESC LIMIT 1;"
+  }
+]

@@ -14,7 +14,7 @@ import datetime
 import time
 
 import pytest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -28,6 +28,23 @@ from main import (
     _early_response,
 )
 
+# Fake schema DDL reused across tests that exercise the query pipeline.
+_FAKE_SCHEMA_DDL = (
+    "CREATE TABLE orders (\n"
+    "    id INTEGER NOT NULL,\n"
+    "    total NUMERIC NOT NULL\n"
+    ");  -- 100 rows"
+)
+
+
+def _make_fake_schema():
+    """Return a mock SchemaInfo with predictable DDL text and table names."""
+    mock = MagicMock()
+    mock.ddl_text = _FAKE_SCHEMA_DDL
+    mock.table_names = ["orders"]
+    mock.tables = [MagicMock()]
+    return mock
+
 
 # ═══════════════════════════════════════════════════════════════════
 # Fixtures
@@ -37,10 +54,13 @@ from main import (
 @pytest.fixture
 def client():
     """FastAPI test client with all startup/shutdown hooks mocked out."""
+    fake_schema = _make_fake_schema()
     with (
         patch("main.init_pool", new_callable=AsyncMock),
         patch("main.close_pool", new_callable=AsyncMock),
-        patch("main.get_row_count", new_callable=AsyncMock, return_value=24212),
+        patch("main.get_pool", return_value=MagicMock()),
+        patch("main.load_schema", new_callable=AsyncMock, return_value=fake_schema),
+        patch("main.get_schema", return_value=fake_schema),
         patch("main.wait_for_ollama", new_callable=AsyncMock),
         patch("main.pull_model", new_callable=AsyncMock),
     ):
@@ -408,8 +428,29 @@ class TestSchemaEndpoint:
         assert resp.status_code == 200
         data = resp.json()
         assert "schema" in data
-        assert "sales_clean" in data["schema"]
-        assert "CREATE TABLE sales" in data["schema"]
+        # The schema is now dynamically discovered; the fixture injects a fake schema.
+        assert "CREATE TABLE orders" in data["schema"]
+
+    def test_returns_table_names(self, client):
+        resp = client.get("/schema")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "tables" in data
+        assert "orders" in data["tables"]
+
+    def test_returns_dataset_name(self, client):
+        resp = client.get("/schema")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "dataset" in data
+        assert isinstance(data["dataset"], str)
+
+    def test_returns_example_questions(self, client):
+        resp = client.get("/schema")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert "example_questions" in data
+        assert isinstance(data["example_questions"], list)
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -468,6 +509,8 @@ class TestQueryEndpointOutOfScope:
             data = resp.json()
             assert "--" in data["generated_sql"]
             assert data["row_count"] == 0
+            # The OOS message is now generic (no hardcoded "sales" domain).
+            assert data["natural_language_answer"] is not None
             assert "only answer questions" in data["natural_language_answer"]
             assert data["error"] is None
 
