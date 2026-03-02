@@ -8,7 +8,7 @@ venv/
 .DS_Store
 *.pdf
 *.csv
-*.txt
 .vscode/
 .claude/
 .venv/
+my_steps.txt

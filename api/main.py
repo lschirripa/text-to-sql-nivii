@@ -10,6 +10,8 @@ import decimal
 import datetime
 import logging
 import os
+import sys
+import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
@@ -42,11 +44,22 @@ from prompts import (
 # Configuration
 # ---------------------------------------------------------------------------
 
-logger = logging.getLogger(__name__)
+LOG_LEVEL = os.getenv("LOG_LEVEL", "DEBUG").upper()
+
 logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    level=LOG_LEVEL,
+    format="%(asctime)s - %(levelname)s - %(message)s",
+    stream=sys.stdout,
+    force=True,  # Override any pre-existing config from uvicorn
 )
+
+# Suppress noisy third-party loggers so our pipeline logs stay readable
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
+logging.getLogger("uvicorn.access").setLevel(logging.INFO)
+logging.getLogger("asyncpg").setLevel(logging.INFO)
+
+logger = logging.getLogger(__name__)
 
 MODEL_NAME = os.getenv("MODEL_NAME", "qwen2.5-coder:7b")
 MAX_RETRIES = int(os.getenv("MAX_RETRIES", "2"))
@@ -134,30 +147,48 @@ async def query(request: QueryRequest):
         3. Execute against PostgreSQL (read-only)
         4. On failure → retry with error context (up to MAX_RETRIES)
         5. Translate results to natural language (bonus task)
-    """
-    question = request.question.strip()
-    logger.info(f"Question: {question}")
 
-    # --- Step 1: Generate SQL ---
+    Logging checkpoints are annotated [1]–[8] to match the spec.
+    """
+    request_start = time.perf_counter()
+    question = request.question.strip()
+
+    # ── [1] Request Received ─────────────────────────────────────────
+    logger.info(f"[REQUEST RECEIVED] question={question!r}")
+
+    # ── Build text-to-SQL prompt ─────────────────────────────────────
     system_prompt, user_prompt = build_text_to_sql_prompt(question)
 
+    # ── [2] Prompt Assembly ──────────────────────────────────────────
+    logger.debug(f"[PROMPT ASSEMBLY] System prompt:\n{system_prompt}")
+    logger.debug(f"[PROMPT ASSEMBLY] User prompt:\n{user_prompt}")
+
+    # ── Call Ollama for SQL generation ───────────────────────────────
     try:
+        t0 = time.perf_counter()
         raw_response = await generate(
             prompt=user_prompt, system=system_prompt, temperature=0.1
         )
+        sql_gen_time = time.perf_counter() - t0
     except Exception as e:
-        logger.error(f"Model generation failed: {e}")
+        logger.error(f"[LLM ERROR] Model generation failed: {e}")
         raise HTTPException(
             status_code=503, detail=f"Model service unavailable: {e}"
         )
 
-    sql = extract_sql(raw_response)
-    logger.info(f"Generated SQL: {sql}")
+    # ── [3] LLM SQL Generation (raw) ────────────────────────────────
+    logger.debug(f"[LLM RAW RESPONSE] {raw_response!r}")
+    logger.info(f"[LLM TIMING] SQL generation took {sql_gen_time:.2f}s")
 
-    # --- Out-of-scope guard (aovoiding overhead when model responds)---
+    sql = extract_sql(raw_response)
+
+    # ── [4] Parsed SQL ───────────────────────────────────────────────
+    logger.info(f"[PARSED SQL] {sql}")
+
+    # ── Out-of-scope guard ───────────────────────────────────────────
     if sql == "NOT_APPLICABLE":
-        logger.info("Question flagged as out-of-scope by model")
-        return QueryResponse(
+        logger.info("[OUT OF SCOPE] Question not related to sales database")
+        response = QueryResponse(
             question=question,
             generated_sql="-- Question is not related to the sales database",
             results=[],
@@ -168,60 +199,97 @@ async def query(request: QueryRequest):
                 "Could you rephrase your question?"
             ),
         )
+        # ── [8] Final Response ───────────────────────────────────────
+        total_time = time.perf_counter() - request_start
+        logger.info(
+            f"[FINAL RESPONSE] question={question!r} | out_of_scope=True | "
+            f"total_time={total_time:.2f}s"
+        )
+        return response
 
-    # --- Step 2: Validate ---
+    # ── Validate ─────────────────────────────────────────────────────
     is_valid, validation_error = validate_sql(sql)
     if not is_valid:
-        return QueryResponse(
+        logger.warning(f"[SQL VALIDATION FAILED] {validation_error}")
+        response = QueryResponse(
             question=question,
             generated_sql=sql,
             results=[],
             row_count=0,
             error=f"SQL validation failed: {validation_error}",
         )
+        # ── [8] Final Response ───────────────────────────────────────
+        total_time = time.perf_counter() - request_start
+        logger.info(
+            f"[FINAL RESPONSE] question={question!r} | error={validation_error!r} | "
+            f"total_time={total_time:.2f}s"
+        )
+        return response
 
-    # --- Step 3: Execute with retry loop ---
+    # ── Execute with retry loop ──────────────────────────────────────
     results: list[dict] = []
     error: str | None = None
     retries_used = 0
 
     for attempt in range(MAX_RETRIES + 1):
         try:
+            # ── [5] Database Execution (success logged in database.py) ──
+            t0 = time.perf_counter()
             results = await execute_query(sql)
+            db_time = time.perf_counter() - t0
+            logger.info(f"[DB TIMING] Query executed in {db_time:.3f}s")
             error = None
             break
         except Exception as e:
             error = str(e)
-            logger.warning(
-                f"SQL execution failed (attempt {attempt + 1}/{MAX_RETRIES + 1}): {error}"
+            # ── [5] Database Execution — error ───────────────────────
+            logger.error(
+                f"[DB EXECUTION ERROR] Attempt {attempt + 1}/{MAX_RETRIES + 1} "
+                f"| PostgreSQL error: {error}"
             )
 
             if attempt < MAX_RETRIES:
-                # Retry: feed the error back to the model
+                retries_used = attempt + 1
                 retry_system, retry_prompt = build_retry_prompt(
                     question, sql, error
                 )
+                # ── [6] Retry Loop Trigger ───────────────────────────
+                logger.warning(
+                    f"[RETRY {retries_used}/{MAX_RETRIES}] "
+                    f"Feeding error back to model. Retry prompt:\n{retry_prompt}"
+                )
                 try:
+                    t0 = time.perf_counter()
                     raw_response = await generate(
                         prompt=retry_prompt,
                         system=retry_system,
                         temperature=0.1,
                     )
+                    retry_gen_time = time.perf_counter() - t0
+                    # Log raw retry response at DEBUG
+                    logger.debug(
+                        f"[RETRY LLM RAW RESPONSE] {raw_response!r}"
+                    )
+                    logger.info(
+                        f"[LLM TIMING] Retry generation took {retry_gen_time:.2f}s"
+                    )
                     sql = extract_sql(raw_response)
-                    retries_used = attempt + 1
-                    logger.info(f"Retry SQL (attempt {retries_used + 1}): {sql}")
+                    logger.info(f"[RETRY PARSED SQL] Attempt {retries_used + 1}: {sql}")
 
                     # Re-validate the retry SQL
                     is_valid, validation_error = validate_sql(sql)
                     if not is_valid:
                         error = f"Retry SQL validation failed: {validation_error}"
+                        logger.warning(
+                            f"[RETRY VALIDATION FAILED] {validation_error}"
+                        )
                         break
                 except Exception as gen_err:
-                    logger.error(f"Retry generation failed: {gen_err}")
+                    logger.error(f"[RETRY LLM ERROR] {gen_err}")
                     break
 
     if error:
-        return QueryResponse(
+        response = QueryResponse(
             question=question,
             generated_sql=sql,
             results=[],
@@ -229,25 +297,46 @@ async def query(request: QueryRequest):
             error=f"Query failed after {retries_used + 1} attempt(s): {error}",
             retries_used=retries_used,
         )
+        # ── [8] Final Response ───────────────────────────────────────
+        total_time = time.perf_counter() - request_start
+        logger.info(
+            f"[FINAL RESPONSE] question={question!r} | rows=0 | "
+            f"retries={retries_used} | error={error!r} | "
+            f"total_time={total_time:.2f}s"
+        )
+        return response
 
-    # --- Step 4: Serialize results ---
+    # ── Serialize results ────────────────────────────────────────────
     serialized = _serialize_results(results)
 
-    # --- Step 5: Natural language translation (bonus task) ---
+    # ── Natural language translation (bonus task) ────────────────────
     nl_answer: str | None = None
     try:
         nl_system, nl_prompt = build_nl_translation_prompt(
             question, sql, serialized
         )
-        nl_answer = await generate(
+        # ── [7] NL Translation — prompt ──────────────────────────────
+        logger.debug(f"[NL TRANSLATION] System prompt:\n{nl_system}")
+        logger.debug(f"[NL TRANSLATION] User prompt:\n{nl_prompt}")
+
+        t0 = time.perf_counter()
+        nl_raw = await generate(
             prompt=nl_prompt, system=nl_system, temperature=0.3, max_tokens=256
         )
-        nl_answer = nl_answer.strip()
+        nl_gen_time = time.perf_counter() - t0
+        # ── [7] NL Translation — raw response ────────────────────────
+        logger.debug(f"[NL TRANSLATION] Raw response: {nl_raw!r}")
+        logger.info(f"[LLM TIMING] NL translation took {nl_gen_time:.2f}s")
+        nl_answer = nl_raw.strip()
     except Exception as e:
-        logger.warning(f"NL translation failed (non-critical): {e}")
+        logger.warning(f"[NL TRANSLATION ERROR] {e}")
 
+    # ── [8] Final Response ───────────────────────────────────────────
+    total_time = time.perf_counter() - request_start
     logger.info(
-        f"Success — {len(serialized)} rows returned, retries={retries_used}"
+        f"[FINAL RESPONSE] question={question!r} | rows={len(serialized)} | "
+        f"retries={retries_used} | has_nl_answer={nl_answer is not None} | "
+        f"total_time={total_time:.2f}s"
     )
 
     return QueryResponse(

@@ -73,12 +73,18 @@ async def execute_query(sql: str, max_rows: int = 500) -> list[dict]:
     Raises:
         Exception: If the query fails (syntax error, timeout, etc.)
     """
+    logger.debug(f"[DB EXECUTION] Running SQL: {sql}")
     async with _pool.acquire() as conn:
         # Execute in a read-only transaction for safety —
         # prevents any INSERT/UPDATE/DELETE from model-generated SQL
         async with conn.transaction(readonly=True):
             rows = await conn.fetch(sql)
-            return [dict(row) for row in rows[:max_rows]]
+            result = [dict(row) for row in rows[:max_rows]]
+            logger.info(
+                f"[DB EXECUTION] Success — {len(result)} rows returned"
+                f"{f' (capped from {len(rows)})' if len(rows) > max_rows else ''}"
+            )
+            return result
 
 
 async def get_row_count() -> int:
