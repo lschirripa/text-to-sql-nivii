@@ -1,0 +1,17 @@
+TABLE USAGE:
+- Use "sales_clean" for all general sales queries (revenue, products, quantities, waiters, etc.).
+- Use the raw "sales" table ONLY when the question is specifically about returns, refunds, or credit notes.
+  Returns and refunds have negative quantities in the raw "sales" table and ticket_number starting with 'NC'.
+
+COLUMN SEMANTICS:
+- ticket_number: Each unique ticket_number represents one transaction/receipt.
+  To count "transactions" or "receipts", use COUNT(DISTINCT ticket_number).
+- waiter: Waiter 0 is a system/POS placeholder, not a real person.
+  When ranking or analyzing waiters, exclude waiter = 0 with WHERE waiter != 0.
+- hour: This is a TIME column. To group or filter by hour of day, use EXTRACT(HOUR FROM hour).
+- total: Represents the line-item total (quantity * unit_price).
+  "Revenue", "income", or "earnings" means SUM(total).
+- quantity: Represents units sold per line item.
+  "Best selling", "most sold", or "most popular" by volume means SUM(quantity).
+- week_day: Contains English day names (Monday, Tuesday, ..., Sunday).
+  "Weekend" means week_day IN ('Saturday', 'Sunday').

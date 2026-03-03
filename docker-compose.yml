@@ -37,6 +37,7 @@ services:
       DATASET: ${DATASET:-sales}
       MAX_RETRIES: "2"
       FEW_SHOT_FILE: "${FEW_SHOT_FILE-/data/few_shot.json}"
+      SCHEMA_NOTES_FILE: "${SCHEMA_NOTES_FILE-/data/schema_notes.txt}"
     depends_on:
       db:
         condition: service_healthy

@@ -27,6 +27,17 @@ from main import (
     _translate_to_nl,
     _early_response,
 )
+from ollama_client import LLMResult
+
+
+def _mock_llm(text: str, prompt_tokens: int = 100, completion_tokens: int = 50) -> LLMResult:
+    """Build a fake LLMResult for mocking generate()."""
+    return LLMResult(
+        text=text,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        eval_duration_ns=int(completion_tokens * 1e9 / 20),  # ~20 tok/s
+    )
 
 # Fake schema DDL reused across tests that exercise the query pipeline.
 _FAKE_SCHEMA_DDL = (
@@ -179,6 +190,29 @@ class TestEarlyResponse:
         assert response.timing.sql_generation == 1.234
         assert response.timing.db_execution == 0.005
 
+    def test_token_usage_from_llm_results(self):
+        llm = _mock_llm("SELECT 1;", prompt_tokens=200, completion_tokens=30)
+        response = _early_response(
+            question="q",
+            sql="SELECT 1;",
+            sql_gen_time=0.5,
+            request_start=time.perf_counter() - 1.0,
+            llm_results=[llm],
+        )
+        assert response.token_usage is not None
+        assert response.token_usage.prompt_tokens == 200
+        assert response.token_usage.completion_tokens == 30
+        assert response.token_usage.total_tokens == 230
+
+    def test_token_usage_none_without_llm_results(self):
+        response = _early_response(
+            question="q",
+            sql="sql",
+            sql_gen_time=0.5,
+            request_start=time.perf_counter() - 1.0,
+        )
+        assert response.token_usage is None
+
 
 # ═══════════════════════════════════════════════════════════════════
 # _generate_sql  (async — mocks ollama_client.generate)
@@ -189,13 +223,15 @@ class TestGenerateSQL:
     """Verify SQL generation calls the LLM and extracts SQL correctly."""
 
     @pytest.mark.asyncio
-    async def test_success_returns_sql_and_timing(self):
+    async def test_success_returns_sql_timing_and_tokens(self):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = "SELECT SUM(total) FROM sales_clean;"
-            sql, gen_time = await _generate_sql("What is the total revenue?")
+            mock_gen.return_value = _mock_llm("SELECT SUM(total) FROM sales_clean;")
+            sql, gen_time, llm = await _generate_sql("What is the total revenue?")
 
             assert sql == "SELECT SUM(total) FROM sales_clean;"
             assert gen_time > 0
+            assert llm.prompt_tokens == 100
+            assert llm.completion_tokens == 50
             mock_gen.assert_called_once()
 
     @pytest.mark.asyncio
@@ -211,15 +247,15 @@ class TestGenerateSQL:
     @pytest.mark.asyncio
     async def test_extracts_sql_from_markdown(self):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = "```sql\nSELECT 1;\n```"
-            sql, _ = await _generate_sql("test")
+            mock_gen.return_value = _mock_llm("```sql\nSELECT 1;\n```")
+            sql, _, llm = await _generate_sql("test")
             assert sql == "SELECT 1;"
 
     @pytest.mark.asyncio
     async def test_detects_out_of_scope(self):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = "NOT_APPLICABLE"
-            sql, _ = await _generate_sql("What is the capital of France?")
+            mock_gen.return_value = _mock_llm("NOT_APPLICABLE")
+            sql, _, llm = await _generate_sql("What is the capital of France?")
             assert sql == "NOT_APPLICABLE"
 
 
@@ -236,18 +272,20 @@ class TestExecuteWithRetries:
         with patch("main.execute_query", new_callable=AsyncMock) as mock_exec:
             mock_exec.return_value = [{"count": 100}]
 
-            rows, sql, db_time, retries, error = await _execute_with_retries(
-                "q", "SELECT COUNT(*) FROM sales_clean;"
+            rows, sql, db_time, retries, error, retry_llms = (
+                await _execute_with_retries("q", "SELECT COUNT(*) FROM sales_clean;")
             )
             assert rows == [{"count": 100}]
             assert retries == 0
             assert error is None
             assert db_time > 0
+            assert retry_llms == []
             mock_exec.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_success_after_one_retry(self):
         """First DB call fails → retry generates corrected SQL → second call succeeds."""
+        retry_llm = _mock_llm("SELECT SUM(total) FROM sales_clean;", prompt_tokens=300)
         with (
             patch("main.execute_query", new_callable=AsyncMock) as mock_exec,
             patch("main._retry_sql_generation", new_callable=AsyncMock) as mock_retry,
@@ -256,15 +294,19 @@ class TestExecuteWithRetries:
                 Exception("column 'revnue' does not exist"),
                 [{"total": 500}],
             ]
-            mock_retry.return_value = ("SELECT SUM(total) FROM sales_clean;", True)
+            mock_retry.return_value = ("SELECT SUM(total) FROM sales_clean;", True, retry_llm)
 
-            rows, sql, db_time, retries, error = await _execute_with_retries(
-                "What is the revenue?", "SELECT revnue FROM sales_clean;"
+            rows, sql, db_time, retries, error, retry_llms = (
+                await _execute_with_retries(
+                    "What is the revenue?", "SELECT revnue FROM sales_clean;"
+                )
             )
             assert rows == [{"total": 500}]
             assert retries == 1
             assert error is None
             assert sql == "SELECT SUM(total) FROM sales_clean;"
+            assert len(retry_llms) == 1
+            assert retry_llms[0].prompt_tokens == 300
             mock_retry.assert_called_once()
 
     @pytest.mark.asyncio
@@ -275,16 +317,17 @@ class TestExecuteWithRetries:
             patch("main._retry_sql_generation", new_callable=AsyncMock) as mock_retry,
         ):
             mock_exec.side_effect = Exception("persistent error")
-            mock_retry.return_value = ("SELECT corrected;", True)
+            mock_retry.return_value = ("SELECT corrected;", True, _mock_llm("SELECT corrected;"))
 
-            rows, sql, db_time, retries, error = await _execute_with_retries(
-                "q", "SELECT bad;"
+            rows, sql, db_time, retries, error, retry_llms = (
+                await _execute_with_retries("q", "SELECT bad;")
             )
             assert rows == []
             assert error is not None
             assert "persistent error" in error
             assert retries == 2  # MAX_RETRIES default
             assert mock_exec.call_count == 3  # original + 2 retries
+            assert len(retry_llms) == 2
 
     @pytest.mark.asyncio
     async def test_retry_validation_failure_stops_loop(self):
@@ -294,10 +337,10 @@ class TestExecuteWithRetries:
             patch("main._retry_sql_generation", new_callable=AsyncMock) as mock_retry,
         ):
             mock_exec.side_effect = Exception("syntax error")
-            mock_retry.return_value = ("DROP TABLE sales;", False)
+            mock_retry.return_value = ("DROP TABLE sales;", False, _mock_llm("DROP TABLE sales;"))
 
-            rows, sql, db_time, retries, error = await _execute_with_retries(
-                "q", "SELECT bad;"
+            rows, sql, db_time, retries, error, retry_llms = (
+                await _execute_with_retries("q", "SELECT bad;")
             )
             assert rows == []
             assert "validation failed" in error.lower()
@@ -316,8 +359,8 @@ class TestRetrySQLGeneration:
     @pytest.mark.asyncio
     async def test_successful_correction(self):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = "SELECT SUM(total) FROM sales_clean;"
-            new_sql, is_valid = await _retry_sql_generation(
+            mock_gen.return_value = _mock_llm("SELECT SUM(total) FROM sales_clean;")
+            new_sql, is_valid, llm = await _retry_sql_generation(
                 "What is the revenue?",
                 "SELECT revnue FROM sales_clean;",
                 "column does not exist",
@@ -325,25 +368,29 @@ class TestRetrySQLGeneration:
             )
             assert is_valid is True
             assert new_sql == "SELECT SUM(total) FROM sales_clean;"
+            assert llm is not None
+            assert llm.prompt_tokens == 100
 
     @pytest.mark.asyncio
     async def test_dangerous_sql_rejected(self):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = "DROP TABLE sales;"
-            new_sql, is_valid = await _retry_sql_generation(
+            mock_gen.return_value = _mock_llm("DROP TABLE sales;")
+            new_sql, is_valid, llm = await _retry_sql_generation(
                 "q", "SELECT bad;", "error", 1
             )
             assert is_valid is False
+            assert llm is not None  # LLM call succeeded; validation failed
 
     @pytest.mark.asyncio
     async def test_llm_error_returns_original_sql(self):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
             mock_gen.side_effect = Exception("timeout")
-            new_sql, is_valid = await _retry_sql_generation(
+            new_sql, is_valid, llm = await _retry_sql_generation(
                 "q", "SELECT original;", "error", 1
             )
             assert is_valid is False
             assert new_sql == "SELECT original;"
+            assert llm is None  # LLM call itself failed
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -357,22 +404,25 @@ class TestTranslateToNL:
     @pytest.mark.asyncio
     async def test_success(self):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = "The total revenue is 1,234,567 ARS."
-            answer, gen_time = await _translate_to_nl(
+            mock_gen.return_value = _mock_llm("The total revenue is 1,234,567 ARS.")
+            answer, gen_time, llm = await _translate_to_nl(
                 "What is the total revenue?",
                 "SELECT SUM(total) FROM sales_clean;",
                 [{"total_revenue": 1234567}],
             )
             assert answer == "The total revenue is 1,234,567 ARS."
             assert gen_time > 0
+            assert llm is not None
+            assert llm.completion_tokens == 50
 
     @pytest.mark.asyncio
     async def test_error_returns_none(self):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
             mock_gen.side_effect = Exception("model error")
-            answer, gen_time = await _translate_to_nl("q", "sql", [])
+            answer, gen_time, llm = await _translate_to_nl("q", "sql", [])
             assert answer is None
             assert gen_time is None
+            assert llm is None
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -467,9 +517,9 @@ class TestQueryEndpointHappyPath:
         ):
             mock_gen.side_effect = [
                 # 1st call: SQL generation
-                "SELECT SUM(total) AS total_revenue FROM sales_clean;",
+                _mock_llm("SELECT SUM(total) AS total_revenue FROM sales_clean;", 500, 30),
                 # 2nd call: NL translation
-                "The total revenue is 1,500,000 ARS.",
+                _mock_llm("The total revenue is 1,500,000 ARS.", 400, 20),
             ]
             mock_exec.return_value = [
                 {"total_revenue": decimal.Decimal("1500000")}
@@ -489,6 +539,12 @@ class TestQueryEndpointHappyPath:
             assert data["retries_used"] == 0
             assert data["timing"] is not None
             assert data["timing"]["sql_generation"] is not None
+            # Token usage
+            assert data["token_usage"] is not None
+            assert data["token_usage"]["prompt_tokens"] == 900  # 500 + 400
+            assert data["token_usage"]["completion_tokens"] == 50  # 30 + 20
+            assert data["token_usage"]["total_tokens"] == 950
+            assert data["token_usage"]["tokens_per_second"] is not None
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -500,7 +556,7 @@ class TestQueryEndpointOutOfScope:
 
     def test_out_of_scope_returns_friendly_message(self, client):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = "NOT_APPLICABLE"
+            mock_gen.return_value = _mock_llm("NOT_APPLICABLE")
 
             resp = client.post(
                 "/query", json={"question": "What is the capital of France?"}
@@ -513,13 +569,16 @@ class TestQueryEndpointOutOfScope:
             assert data["natural_language_answer"] is not None
             assert "only answer questions" in data["natural_language_answer"]
             assert data["error"] is None
+            # Token usage still populated for OOS (the SQL gen call happened)
+            assert data["token_usage"] is not None
+            assert data["token_usage"]["prompt_tokens"] > 0
 
     def test_out_of_scope_does_not_call_db(self, client):
         with (
             patch("main.generate", new_callable=AsyncMock) as mock_gen,
             patch("main.execute_query", new_callable=AsyncMock) as mock_exec,
         ):
-            mock_gen.return_value = "NOT_APPLICABLE"
+            mock_gen.return_value = _mock_llm("NOT_APPLICABLE")
 
             client.post("/query", json={"question": "roses are red or blue?"})
             mock_exec.assert_not_called()
@@ -534,7 +593,7 @@ class TestQueryEndpointValidation:
 
     def test_dangerous_sql_blocked(self, client):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = "DROP TABLE sales;"
+            mock_gen.return_value = _mock_llm("DROP TABLE sales;")
 
             resp = client.post(
                 "/query", json={"question": "Drop the sales table"}
@@ -547,7 +606,7 @@ class TestQueryEndpointValidation:
 
     def test_empty_sql_blocked(self, client):
         with patch("main.generate", new_callable=AsyncMock) as mock_gen:
-            mock_gen.return_value = ""
+            mock_gen.return_value = _mock_llm("")
 
             resp = client.post(
                 "/query", json={"question": "something"}
@@ -571,11 +630,11 @@ class TestQueryEndpointRetry:
         ):
             mock_gen.side_effect = [
                 # 1st call: initial SQL generation (has a typo)
-                "SELECT revnue FROM sales_clean;",
+                _mock_llm("SELECT revnue FROM sales_clean;", 500, 20),
                 # 2nd call: retry generation (corrected SQL)
-                "SELECT SUM(total) AS revenue FROM sales_clean;",
+                _mock_llm("SELECT SUM(total) AS revenue FROM sales_clean;", 600, 25),
                 # 3rd call: NL translation
-                "The total revenue is 1,500,000 ARS.",
+                _mock_llm("The total revenue is 1,500,000 ARS.", 400, 30),
             ]
             mock_exec.side_effect = [
                 # 1st DB attempt: fails on the typo
@@ -593,6 +652,10 @@ class TestQueryEndpointRetry:
             assert data["error"] is None
             assert data["row_count"] == 1
             assert data["natural_language_answer"] is not None
+            # Token usage aggregates all 3 LLM calls
+            assert data["token_usage"]["prompt_tokens"] == 1500  # 500+600+400
+            assert data["token_usage"]["completion_tokens"] == 75  # 20+25+30
+            assert data["token_usage"]["total_tokens"] == 1575
 
     def test_all_retries_fail_returns_error(self, client):
         with (
@@ -601,11 +664,11 @@ class TestQueryEndpointRetry:
         ):
             mock_gen.side_effect = [
                 # Initial SQL generation
-                "SELECT bad FROM sales_clean;",
+                _mock_llm("SELECT bad FROM sales_clean;"),
                 # Retry 1: still wrong
-                "SELECT still_bad FROM sales_clean;",
+                _mock_llm("SELECT still_bad FROM sales_clean;"),
                 # Retry 2: still wrong
-                "SELECT also_bad FROM sales_clean;",
+                _mock_llm("SELECT also_bad FROM sales_clean;"),
             ]
             mock_exec.side_effect = Exception("persistent column error")
 

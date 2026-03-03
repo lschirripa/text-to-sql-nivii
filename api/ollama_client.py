@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import asyncio
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -15,6 +16,23 @@ logger = logging.getLogger(__name__)
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://ollama:11434")
 MODEL_NAME = os.getenv("MODEL_NAME", "qwen2.5-coder:7b")
+
+
+@dataclass
+class LLMResult:
+    """Metadata from a single Ollama generation call."""
+
+    text: str
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    eval_duration_ns: int = 0  # Time generating completion tokens (nanoseconds)
+
+    @property
+    def tokens_per_second(self) -> float | None:
+        """Completion token generation speed (tok/s)."""
+        if self.eval_duration_ns > 0 and self.completion_tokens > 0:
+            return self.completion_tokens / (self.eval_duration_ns / 1e9)
+        return None
 
 
 async def wait_for_ollama(max_retries: int = 60, delay: float = 5.0) -> None:
@@ -96,7 +114,7 @@ async def generate(
     system: str = "",
     temperature: float = 0.1,
     max_tokens: int = 512,
-) -> tuple[str, int, int]:
+) -> LLMResult:
     """Generate a response from the Ollama model.
 
     Args:
@@ -106,7 +124,7 @@ async def generate(
         max_tokens: Maximum tokens to generate.
 
     Returns:
-        Tuple of (response_text, prompt_tokens, completion_tokens)
+        LLMResult with response text, token counts, and eval timing.
     """
     async with httpx.AsyncClient(timeout=180.0) as client:
         response = await client.post(
@@ -124,10 +142,12 @@ async def generate(
         )
         response.raise_for_status()
         data = response.json()
-        response_text = data["response"]
-        prompt_tokens = data.get("prompt_eval_count", 0)
-        completion_tokens = data.get("eval_count", 0)
-        return response_text, prompt_tokens, completion_tokens
+        return LLMResult(
+            text=data["response"],
+            prompt_tokens=data.get("prompt_eval_count", 0),
+            completion_tokens=data.get("eval_count", 0),
+            eval_duration_ns=data.get("eval_duration", 0),
+        )
 
 
 async def health_check() -> bool:

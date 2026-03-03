@@ -6,16 +6,21 @@ domain-specific knowledge are hardcoded here.
 
 Implements the quality mitigation strategy:
 1. Full schema injection (every request sees the live DDL)
-2. Optional few-shot examples (loaded from FEW_SHOT_FILE env var or empty)
-3. Constrained output format (SQL only, no markdown)
-4. SQL extraction and cleanup (strips markdown, fixes formatting)
-5. Retry prompt (feeds DB errors back to the model for self-correction)
+2. Optional schema notes (loaded from SCHEMA_NOTES_FILE — semantic hints per dataset)
+3. Optional few-shot examples (loaded from FEW_SHOT_FILE env var or empty)
+4. Constrained output format (SQL only, no markdown)
+5. SQL extraction and cleanup (strips markdown, fixes formatting)
+6. Retry prompt (feeds DB errors back to the model for self-correction)
 
 Environment variables
 ---------------------
-FEW_SHOT_FILE : path to a JSON file containing few-shot examples.
-                Format: [{"question": "...", "sql": "..."}, ...]
-                When not set, no few-shot examples are injected.
+FEW_SHOT_FILE      : path to a JSON file containing few-shot examples.
+                     Format: [{"question": "...", "sql": "..."}, ...]
+                     When not set, no few-shot examples are injected.
+SCHEMA_NOTES_FILE  : path to a plain-text file with dataset-specific semantic
+                     hints (column meanings, table usage guidance, etc.).
+                     Appended to the DDL schema in every prompt.
+                     When not set, no notes are injected.
 """
 
 import json
@@ -26,6 +31,23 @@ import re
 import sqlparse
 
 logger = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Optional schema notes — loaded from an external file at import time
+# ---------------------------------------------------------------------------
+
+SCHEMA_NOTES_FILE: str = os.getenv("SCHEMA_NOTES_FILE", "")
+SCHEMA_NOTES: str = ""
+
+if SCHEMA_NOTES_FILE:
+    try:
+        with open(SCHEMA_NOTES_FILE) as _f:
+            SCHEMA_NOTES = _f.read().strip()
+        logger.info(
+            f"Loaded schema notes from {SCHEMA_NOTES_FILE!r} ({len(SCHEMA_NOTES)} chars)"
+        )
+    except Exception as _e:
+        logger.warning(f"Could not load SCHEMA_NOTES_FILE={SCHEMA_NOTES_FILE!r}: {_e}")
 
 # ---------------------------------------------------------------------------
 # Optional few-shot examples — loaded from an external file at import time
@@ -76,6 +98,18 @@ RULES:
 
 
 # ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _enrich_schema(schema: str) -> str:
+    """Append dataset-specific schema notes to the DDL text (if loaded)."""
+    if SCHEMA_NOTES:
+        return f"{schema}\n\n{SCHEMA_NOTES}"
+    return schema
+
+
+# ---------------------------------------------------------------------------
 # Prompt builders
 # ---------------------------------------------------------------------------
 
@@ -96,7 +130,7 @@ def build_text_to_sql_prompt(
     Returns:
         (system_prompt, user_prompt) tuple.
     """
-    system = SYSTEM_PROMPT_SQL.format(schema=schema)
+    system = SYSTEM_PROMPT_SQL.format(schema=_enrich_schema(schema))
 
     examples = few_shots if few_shots is not None else FEW_SHOT_EXAMPLES
 
@@ -161,7 +195,7 @@ def build_retry_prompt(
     Returns:
         (system_prompt, user_prompt) tuple.
     """
-    system = SYSTEM_PROMPT_SQL.format(schema=schema)
+    system = SYSTEM_PROMPT_SQL.format(schema=_enrich_schema(schema))
 
     user_prompt = f"""The following SQL query was generated for the question but failed:
 

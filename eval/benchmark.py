@@ -46,7 +46,7 @@ import psycopg2.extras
 # ---------------------------------------------------------------------------
 
 DEFAULT_API_URL = "http://localhost:8000"
-DEFAULT_DB_URL = "postgresql://postgres:postgres@localhost:5432/sales_db"
+DEFAULT_DB_URL = "postgresql://postgres:postgres@localhost:5432/app_db"
 RESULTS_DIR = Path(__file__).parent / "results"
 
 
@@ -212,6 +212,13 @@ def evaluate_test(conn, client, base_url: str, test_case: dict) -> dict:
     result["timing_nl_trans"] = timing.get("nl_translation")
     result["timing_total"] = timing.get("total")
 
+    # Token usage from the API response
+    tokens = api_resp.get("token_usage") or {}
+    result["prompt_tokens"] = tokens.get("prompt_tokens", 0)
+    result["completion_tokens"] = tokens.get("completion_tokens", 0)
+    result["total_tokens"] = tokens.get("total_tokens", 0)
+    result["tokens_per_second"] = tokens.get("tokens_per_second")
+
     # Valid SQL flag: the model produced real SQL (not a rejection comment)
     result["valid_sql"] = (
         not result["generated_sql"].startswith("--")
@@ -273,6 +280,12 @@ def compute_metrics(results: list[dict]) -> dict:
     db_exec_times = [r["timing_db_exec"] for r in completed if r.get("timing_db_exec") is not None]
     nl_trans_times = [r["timing_nl_trans"] for r in completed if r.get("timing_nl_trans") is not None]
 
+    # Token usage aggregation
+    prompt_tokens = [r["prompt_tokens"] for r in completed if r.get("prompt_tokens")]
+    completion_tokens = [r["completion_tokens"] for r in completed if r.get("completion_tokens")]
+    total_tokens_list = [r["total_tokens"] for r in completed if r.get("total_tokens")]
+    tps_list = [r["tokens_per_second"] for r in completed if r.get("tokens_per_second") is not None]
+
     # Per-category breakdown
     categories: dict[str, dict] = {}
     for r in results:
@@ -303,6 +316,14 @@ def compute_metrics(results: list[dict]) -> dict:
         "avg_sql_gen_time": sum(sql_gen_times) / len(sql_gen_times) if sql_gen_times else 0,
         "avg_db_exec_time": sum(db_exec_times) / len(db_exec_times) if db_exec_times else 0,
         "avg_nl_trans_time": sum(nl_trans_times) / len(nl_trans_times) if nl_trans_times else 0,
+        # Token metrics
+        "total_prompt_tokens": sum(prompt_tokens),
+        "total_completion_tokens": sum(completion_tokens),
+        "total_tokens": sum(total_tokens_list),
+        "avg_prompt_tokens": sum(prompt_tokens) / len(prompt_tokens) if prompt_tokens else 0,
+        "avg_completion_tokens": sum(completion_tokens) / len(completion_tokens) if completion_tokens else 0,
+        "avg_total_tokens": sum(total_tokens_list) / len(total_tokens_list) if total_tokens_list else 0,
+        "avg_tokens_per_second": sum(tps_list) / len(tps_list) if tps_list else 0,
         "categories": categories,
     }
 
@@ -355,6 +376,20 @@ def print_report(label: str, metrics: dict, results: list[dict]) -> None:
     print(f"  NL Translation (LLM):      {m['avg_nl_trans_time']:.2f}s")
     print(f"  Total (end-to-end):        {m['avg_time']:.2f}s")
 
+    # ── Token usage ────────────────────────────────────────────────
+    if m.get("total_tokens"):
+        print()
+        print("TOKEN USAGE")
+        print("-" * _W)
+        print(f"  Total Tokens (all tests):  {m['total_tokens']:,}")
+        print(f"    Prompt tokens:           {m['total_prompt_tokens']:,}")
+        print(f"    Completion tokens:       {m['total_completion_tokens']:,}")
+        print(f"  Avg Tokens / Request:      {m['avg_total_tokens']:,.0f}")
+        print(f"    Avg prompt:              {m['avg_prompt_tokens']:,.0f}")
+        print(f"    Avg completion:          {m['avg_completion_tokens']:,.0f}")
+        if m.get("avg_tokens_per_second"):
+            print(f"  Avg Generation Speed:      {m['avg_tokens_per_second']:.1f} tok/s")
+
     # ── By category ───────────────────────────────────────────────
     print()
     print("BY CATEGORY")
@@ -384,11 +419,19 @@ def print_report(label: str, metrics: dict, results: list[dict]) -> None:
             parts.append(f"nl={r['timing_nl_trans']:.1f}s")
         timing_str = " | ".join(parts) if parts else "N/A"
 
+        # Build token string
+        tok_str = ""
+        if r.get("total_tokens"):
+            tok_parts = [f"{r['total_tokens']}tok"]
+            if r.get("tokens_per_second") is not None:
+                tok_parts.append(f"{r['tokens_per_second']:.0f}tok/s")
+            tok_str = " | " + " ".join(tok_parts)
+
         print(
             f"  {icon:>4}  {r['id']:>2}. "
             f"{r['question'][:44]:<46} [{r['category']}]"
         )
-        print(f"         {timing_str}{retries_tag}")
+        print(f"         {timing_str}{tok_str}{retries_tag}")
         if not r.get("correct"):
             if "error" in r:
                 print(f"         Error: {r['error']}")
@@ -457,6 +500,18 @@ def print_comparison(runs: list[dict]) -> None:
         ("Avg DB Exec Time", lambda m: f"{m['avg_db_exec_time']:.3f}s"),
         ("Avg NL Trans Time", lambda m: f"{m['avg_nl_trans_time']:.2f}s"),
         ("Avg Total Time", lambda m: f"{m['avg_time']:.2f}s"),
+        ("Total Tokens", lambda m: f"{m.get('total_tokens', 0):,}"),
+        ("Avg Tokens / Request", lambda m: f"{m.get('avg_total_tokens', 0):,.0f}"),
+        ("Avg Prompt Tokens", lambda m: f"{m.get('avg_prompt_tokens', 0):,.0f}"),
+        ("Avg Completion Tokens", lambda m: f"{m.get('avg_completion_tokens', 0):,.0f}"),
+        (
+            "Avg Tok/s",
+            lambda m: (
+                f"{m['avg_tokens_per_second']:.1f}"
+                if m.get("avg_tokens_per_second")
+                else "N/A"
+            ),
+        ),
     ]
 
     for title, fn in rows:

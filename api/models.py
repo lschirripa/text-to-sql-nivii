@@ -25,6 +25,17 @@ class TimingInfo(BaseModel):
     total: Optional[float] = Field(None, description="End-to-end request time")
 
 
+class TokenUsage(BaseModel):
+    """Token usage metrics aggregated across all LLM calls in a request."""
+
+    prompt_tokens: int = Field(0, description="Total input tokens (all LLM calls)")
+    completion_tokens: int = Field(0, description="Total output tokens (all LLM calls)")
+    total_tokens: int = Field(0, description="Sum of prompt + completion tokens")
+    tokens_per_second: Optional[float] = Field(
+        None, description="Average completion token generation speed (tok/s)"
+    )
+
+
 class QueryResponse(BaseModel):
     """Full query response with SQL, results, and optional NL answer."""
 
@@ -36,6 +47,7 @@ class QueryResponse(BaseModel):
     error: Optional[str] = None
     retries_used: int = 0
     timing: Optional[TimingInfo] = None
+    token_usage: Optional[TokenUsage] = None
 
 
 class HealthResponse(BaseModel):
